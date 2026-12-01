@@ -56,30 +56,181 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
-// The pipeline must run end to end even while some stages are stubs.
-func TestRunSkeleton(t *testing.T) {
+// testModule is the module path used by the end-to-end fixtures: a small
+// copy of goaffected's own layout.
+const testModule = "github.com/quentinalbertone/goaffected"
+
+// newGoaffectedRepo creates a git repo shaped like goaffected, plus extra
+// files, commits it on main and switches to a feature branch:
+//
+//	main.go                 imports internal/affected, internal/git, internal/golist
+//	internal/affected/      imports internal/golist
+//	internal/golist/        testdata/list.json
+//	internal/git/
+//	docs/usage.md
+func newGoaffectedRepo(t *testing.T, extra map[string]string) string {
+	t.Helper()
 	t.Setenv("GOWORK", "off")
-	root := testrepo.New(t, map[string]string{
-		"go.mod": "module example.com/proj\n\ngo 1.22\n",
-		"a/a.go": "package a\n",
-	})
+	files := map[string]string{
+		"go.mod": "module " + testModule + "\n\ngo 1.22\n",
+		"main.go": `package main
+
+import (
+	_ "` + testModule + `/internal/affected"
+	_ "` + testModule + `/internal/git"
+	_ "` + testModule + `/internal/golist"
+)
+
+func main() {}
+`,
+		"internal/affected/affected.go":      "package affected\n\nimport _ \"" + testModule + "/internal/golist\"\n",
+		"internal/golist/golist.go":          "package golist\n",
+		"internal/golist/testdata/list.json": "{\"ImportPath\": \"example.com/a\"}\n",
+		"internal/git/git.go":                "package git\n",
+		"docs/usage.md":                      "# goaffected: usage examples\n",
+	}
+	for name, content := range extra {
+		files[name] = content
+	}
+	root := testrepo.New(t, files)
 	testrepo.Git(t, root, "switch", "-q", "-c", "feature")
-	testrepo.Write(t, root, map[string]string{"a/a.go": "package a // changed\n"})
+	return root
+}
+
+// output builds the expected stdout: one import path per line.
+func output(pkgs ...string) string {
+	var b strings.Builder
+	for _, p := range pkgs {
+		b.WriteString(p + "\n")
+	}
+	return b.String()
+}
+
+func TestRun(t *testing.T) {
+	root := newGoaffectedRepo(t, nil)
+
+	tests := []struct {
+		name    string
+		changes map[string]string // files edited on the feature branch (not committed)
+		want    string
+	}{
+		{
+			name: "nothing changed: no output",
+			want: "",
+		},
+		{
+			name:    "golist changed: affected and main import it",
+			changes: map[string]string{"internal/golist/golist.go": "package golist // changed\n"},
+			want:    output(testModule, testModule+"/internal/affected", testModule+"/internal/golist"),
+		},
+		{
+			name:    "golist test fixture changed: same as a golist change",
+			changes: map[string]string{"internal/golist/testdata/list.json": "{\"ImportPath\": \"example.com/b\"}\n"},
+			want:    output(testModule, testModule+"/internal/affected", testModule+"/internal/golist"),
+		},
+		{
+			name:    "git changed: only main imports it",
+			changes: map[string]string{"internal/git/git.go": "package git // changed\n"},
+			want:    output(testModule, testModule+"/internal/git"),
+		},
+		{
+			name:    "main.go changed: nothing imports a main package",
+			changes: map[string]string{"main.go": "package main\n\nfunc main() {}\n"},
+			want:    output(testModule),
+		},
+		{
+			name:    "docs changed: nothing to test",
+			changes: map[string]string{"docs/usage.md": "# goaffected: usage examples (updated)\n"},
+			want:    "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testrepo.Git(t, root, "reset", "-q", "--hard")
+			testrepo.Write(t, root, tt.changes)
+
+			var stdout, stderr bytes.Buffer
+			if err := run([]string{"-C", root, "-v"}, &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, tt.want, stderr.String())
+			}
+			// TODO(step 6): drop once triggers are implemented.
+			if !strings.Contains(stderr.String(), "not implemented yet") {
+				t.Errorf("expected debug logs for stub stages, got:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+// e2e tests behind a build tag are invisible to go list without -tags: the
+// user gets a warning, and the right answer once the tag is passed.
+func TestRunE2EBehindBuildTag(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		"e2e/cli_test.go": "//go:build e2e\n\npackage e2e\n",
+	})
+	testrepo.Write(t, root, map[string]string{
+		"e2e/cli_test.go": "//go:build e2e\n\npackage e2e // new scenario\n",
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"-C", root}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("without -tags: stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "not in any loaded package") {
+		t.Errorf("without -tags: expected a warning (shown even without -v), got:\n%s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"-C", root, "-tags", "e2e"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stdout.String(), output(testModule+"/e2e"); got != want {
+		t.Errorf("with -tags e2e: stdout = %q, want %q", got, want)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("with -tags e2e: unexpected stderr:\n%s", stderr.String())
+	}
+}
+
+// A CLI whose e2e tests live in their own module (tests/e2e/go.mod), with
+// testscript scenarios, plus a vendor/ directory.
+func TestRunNestedModuleAndVendor(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		"tests/e2e/go.mod":                  "module " + testModule + "/tests/e2e\n\ngo 1.22\n",
+		"tests/e2e/cli_test.go":             "package e2e\n",
+		"tests/e2e/scenarios/version.txtar": "exec goaffected -h\n",
+		"vendor/modules.txt":                "",
+		"vendor/go.yaml.in/yaml/v3/go.mod":  "module go.yaml.in/yaml/v3\n",
+		"vendor/go.yaml.in/yaml/v3/yaml.go": "package yaml\n",
+	})
+	testrepo.Write(t, root, map[string]string{
+		"tests/e2e/cli_test.go":             "package e2e // changed\n",
+		"tests/e2e/scenarios/version.txtar": "exec goaffected -v\n",
+		"vendor/go.yaml.in/yaml/v3/yaml.go": "package yaml // bumped\n",
+	})
 
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"-C", root, "-v"}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
 	}
-	logs := stderr.String()
-	if !strings.Contains(logs, "a/a.go") {
-		t.Errorf("expected the changed file in the debug logs, got:\n%s", logs)
-	}
-	if !strings.Contains(logs, "not implemented yet") {
-		t.Errorf("expected debug logs for stub stages, got:\n%s", logs)
-	}
-	// TODO(step 4): expect example.com/proj/a once files are mapped to packages.
 	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty while stages are stubs", stdout.String())
+		t.Errorf("stdout = %q, want empty (nested module not analysed, vendor/ ignored)", stdout.String())
+	}
+	logs := stderr.String()
+	if n := strings.Count(logs, "nested Go module"); n != 1 {
+		t.Errorf("want one warning for tests/e2e, got %d:\n%s", n, logs)
+	}
+	if !strings.Contains(logs, "files=2") {
+		t.Errorf("want the warning to count the 2 changed files of tests/e2e, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "not in any loaded package") {
+		t.Errorf("vendor/ and nested-module files must not trigger the Go-file warning:\n%s", logs)
 	}
 }
 

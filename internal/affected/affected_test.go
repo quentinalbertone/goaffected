@@ -1,0 +1,201 @@
+package affected
+
+import (
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/quentinalbertone/goaffected/internal/golist"
+)
+
+// The fixtures describe goaffected itself, as `go list` would report it..
+const repo = "/home/dev/go/src/github.com/quentinalbertone/goaffected"
+
+const (
+	mainPkg  = "github.com/quentinalbertone/goaffected" // main.go at the repo root
+	affected = "github.com/quentinalbertone/goaffected/internal/affected"
+	config   = "github.com/quentinalbertone/goaffected/internal/config"
+	git      = "github.com/quentinalbertone/goaffected/internal/git"
+	golistP  = "github.com/quentinalbertone/goaffected/internal/golist"
+	testrepo = "github.com/quentinalbertone/goaffected/internal/testrepo"
+)
+
+var goaffectedPackages = []golist.Package{
+	{
+		ImportPath:  mainPkg,
+		Dir:         repo,
+		Imports:     []string{"context", "flag", "fmt", affected, config, git, golistP},
+		TestImports: []string{"bytes", "testing", testrepo},
+	},
+	{
+		ImportPath:  affected,
+		Dir:         repo + "/internal/affected",
+		Imports:     []string{"path/filepath", "slices", golistP},
+		TestImports: []string{"testing"},
+	},
+	{
+		ImportPath:  config,
+		Dir:         repo + "/internal/config",
+		Imports:     []string{"embed", "go.yaml.in/yaml/v3"},
+		EmbedFiles:  []string{"defaults/goaffected.yaml"}, // //go:embed defaults/goaffected.yaml
+		TestImports: []string{"testing"},
+	},
+	{
+		ImportPath:  git,
+		Dir:         repo + "/internal/git",
+		Imports:     []string{"context", "os/exec"},
+		TestImports: []string{"testing", testrepo},
+	},
+	{
+		ImportPath:   golistP,
+		Dir:          repo + "/internal/golist",
+		Imports:      []string{"context", "encoding/json", "os/exec"},
+		TestImports:  []string{"testing"},
+		XTestImports: []string{"fmt", golistP}, // example_test.go, package golist_test
+	},
+	{
+		ImportPath: testrepo,
+		Dir:        repo + "/internal/testrepo",
+		Imports:    []string{"os/exec", "testing"},
+	},
+}
+
+func TestOwner(t *testing.T) {
+	tests := []struct {
+		name string
+		file string // relative to the repo root
+		want string // owning package, "" = no owner
+	}{
+		// A file belongs to the package of its directory, whatever its type.
+		{"Go file", "internal/git/git.go", git},
+		{"test file", "internal/git/git_test.go", git},
+		{"non-Go file next to the code", "internal/affected/README.md", affected},
+		{"main.go at the root", "main.go", mainPkg},
+		{"any file at the root, since the root is a package", "PLAN.md", mainPkg},
+
+		// Test fixtures belong to the package whose tests read them, however deep.
+		{"testdata fixture", "internal/config/testdata/triggers.yaml", config},
+		{"nested testdata fixture", "internal/golist/testdata/modules/vendored/go.mod", golistP},
+
+		// Embedded files belong to the package that embeds them.
+		{"embedded default config", "internal/config/defaults/goaffected.yaml", config},
+		{"same folder, but not embedded", "internal/config/defaults/example.yaml", ""},
+
+		// Everything else is ignored, even though the repo root is a package.
+		{"the internal folder itself is not a package", "internal/README.md", ""},
+		{"docs", "docs/usage.md", ""},
+		{"CI config", ".github/workflows/test.yml", ""},
+		{"vendored dependency", "vendor/go.yaml.in/yaml/v3/yaml.go", ""},
+		{"e2e test excluded by build tags (not loaded without -tags e2e)", "e2e/cli_test.go", ""},
+	}
+	owners := NewOwners(goaffectedPackages)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := owners.owner(filepath.Join(repo, tt.file))
+			if got != tt.want {
+				t.Errorf("owner of %s = %q, want %q", tt.file, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPackages(t *testing.T) {
+	changedFiles := []string{
+		repo + "/internal/golist/golist.go",
+		repo + "/internal/golist/golist_test.go", // same package: reported once
+		repo + "/internal/config/testdata/triggers.yaml",
+		repo + "/docs/usage.md",
+		repo + "/vendor/go.yaml.in/yaml/v3/yaml.go",
+	}
+	pkgs, unowned := NewOwners(goaffectedPackages).Packages(changedFiles)
+
+	if want := []string{config, golistP}; !slices.Equal(pkgs, want) {
+		t.Errorf("changed packages = %v, want %v", pkgs, want)
+	}
+	if want := []string{repo + "/docs/usage.md", repo + "/vendor/go.yaml.in/yaml/v3/yaml.go"}; !slices.Equal(unowned, want) {
+		t.Errorf("unowned files = %v, want %v", unowned, want)
+	}
+}
+
+func TestReverseGraph(t *testing.T) {
+	reverse := ReverseGraph(goaffectedPackages)
+
+	importers := func(pkg string) []string { return slices.Sorted(slices.Values(reverse[pkg])) }
+
+	if got, want := importers(golistP), []string{mainPkg, affected}; !slices.Equal(got, want) {
+		t.Errorf("importers of golist = %v, want %v", got, want)
+	}
+	// testrepo is only imported by tests: those edges count too.
+	if got, want := importers(testrepo), []string{mainPkg, git}; !slices.Equal(got, want) {
+		t.Errorf("importers of testrepo = %v, want %v", got, want)
+	}
+	// golist's own example_test.go (package golist_test) must not make golist
+	// an importer of itself.
+	if slices.Contains(reverse[golistP], golistP) {
+		t.Errorf("golist must not import itself: %v", reverse[golistP])
+	}
+	// Nothing imports a main package.
+	if got := reverse[mainPkg]; len(got) != 0 {
+		t.Errorf("importers of the main package = %v, want none", got)
+	}
+}
+
+func TestWalk(t *testing.T) {
+	reverse := ReverseGraph(goaffectedPackages)
+	tests := []struct {
+		name    string
+		changed []string
+		want    []string
+	}{
+		{
+			name:    "golist: affected and main import it",
+			changed: []string{golistP},
+			want:    []string{mainPkg, affected, golistP},
+		},
+		{
+			name:    "testrepo: only imported by tests, still re-tested",
+			changed: []string{testrepo},
+			want:    []string{mainPkg, git, testrepo},
+		},
+		{
+			name:    "git: only main imports it",
+			changed: []string{git},
+			want:    []string{mainPkg, git},
+		},
+		{
+			name:    "main package: nothing imports it",
+			changed: []string{mainPkg},
+			want:    []string{mainPkg},
+		},
+		{
+			name:    "several packages: union of their importers",
+			changed: []string{git, config},
+			want:    []string{mainPkg, config, git},
+		},
+		{
+			name:    "nothing changed",
+			changed: nil,
+			want:    []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Walk(reverse, tt.changed); !slices.Equal(got, tt.want) {
+				t.Errorf("Walk(%v)\n got  %v\n want %v", tt.changed, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWalkTestImportCycle(t *testing.T) {
+	// Real imports can't form a cycle, test imports can. If testrepo
+	// imported git (e.g. to reuse RepoRoot), git's tests importing testrepo
+	// would close the loop: the walk must still terminate.
+	reverse := ReverseGraph([]golist.Package{
+		{ImportPath: git, TestImports: []string{testrepo}},
+		{ImportPath: testrepo, Imports: []string{git}},
+	})
+	if got, want := Walk(reverse, []string{git}), []string{git, testrepo}; !slices.Equal(got, want) {
+		t.Errorf("Walk = %v, want %v", got, want)
+	}
+}

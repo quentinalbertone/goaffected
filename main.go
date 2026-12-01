@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/quentinalbertone/goaffected/internal/affected"
 	"github.com/quentinalbertone/goaffected/internal/git"
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
@@ -126,20 +129,61 @@ func run(args []string, stdout, stderr io.Writer) error {
 	log.Debug("packages loaded", "module", modRoot, "count", len(pkgs), "packages", importPaths(pkgs))
 
 	// 3. Changed files -> packages that own them.
-	changed := owningPackages(log, files, pkgs)
+	changed, unowned := affected.NewOwners(pkgs).Packages(files)
 	log.Debug("changed packages", "count", len(changed), "packages", changed)
+	log.Debug("files with no owner (ignored unless a trigger matches)", "count", len(unowned), "files", unowned)
+	warnUnowned(log, modRoot, unowned)
 
 	// 4. Walk the reverse import graph from the changed packages.
-	affected := walk(log, pkgs, changed)
-	log.Debug("affected packages (graph)", "count", len(affected), "packages", affected)
+	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), changed)
+	log.Debug("affected packages (graph)", "count", len(affectedPkgs), "packages", affectedPkgs)
 
 	// 5. Add packages from config triggers (one hop).
-	affected, err = applyTriggers(log, opts.config, files, pkgs, affected)
+	affectedPkgs, err = applyTriggers(log, opts.config, files, pkgs, affectedPkgs)
 	if err != nil {
 		return fmt.Errorf("applying triggers: %w", err)
 	}
 
-	return printPackages(stdout, affected)
+	return printPackages(stdout, affectedPkgs)
+}
+
+// warnUnowned flags unowned files that probably should have been analysed:
+// files in a nested module (one warning per module), and .go files that are
+// in no loaded package. vendor/ is expected to be unowned.
+func warnUnowned(log *slog.Logger, modRoot string, unowned []string) {
+	nested := map[string]int{} // nested module dir -> changed files
+	for _, f := range unowned {
+		if inVendor(modRoot, f) {
+			continue
+		}
+		if mod, ok := nestedModule(modRoot, f); ok {
+			nested[mod]++
+			continue
+		}
+		if filepath.Ext(f) == ".go" {
+			log.Warn("changed Go file is not in any loaded package (deleted package, or excluded by build tags: see -tags)", "file", f)
+		}
+	}
+	for _, mod := range slices.Sorted(maps.Keys(nested)) {
+		log.Warn("changes in a nested Go module are not analysed (multi-module is not supported yet)", "module", mod, "files", nested[mod])
+	}
+}
+
+// inVendor reports whether file is under the module's vendor/ directory.
+func inVendor(modRoot, file string) bool {
+	rel, err := filepath.Rel(modRoot, file)
+	return err == nil && strings.HasPrefix(filepath.ToSlash(rel), "vendor/")
+}
+
+// nestedModule returns the directory of the closest go.mod between file and
+// modRoot (excluded), if any: file then belongs to another module.
+func nestedModule(modRoot, file string) (string, bool) {
+	for d := filepath.Dir(file); strings.HasPrefix(d, modRoot+string(filepath.Separator)); d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, "go.mod")); err == nil {
+			return d, true
+		}
+	}
+	return "", false
 }
 
 // printPackages writes the sorted, de-duplicated import paths, one per line.
@@ -166,21 +210,6 @@ func importPaths(pkgs []golist.Package) []string {
 //
 // Each stub keeps the pipeline runnable before its stage exists. A later step
 // (see PLAN.md) replaces the stub body with a call into the real package.
-
-// TODO(step 4): internal/affected.OwningPackage. A file is owned by package P
-// only if it is directly in P.Dir, under P.Dir/testdata/, or in P.EmbedFiles.
-// Anything else (vendor/, .github/, docs/, ...) has no owner.
-func owningPackages(log *slog.Logger, files []string, pkgs []golist.Package) []string {
-	log.Debug("not implemented yet: no file is mapped to a package", "stage", "owning")
-	return nil
-}
-
-// TODO(step 4): internal/affected.Walk.
-// Until then, only the changed packages themselves are affected.
-func walk(log *slog.Logger, pkgs []golist.Package, changed []string) []string {
-	log.Debug("not implemented yet: affected = changed packages only", "stage", "walk")
-	return changed
-}
 
 // TODO(step 6): internal/config.Load + internal/affected.ApplyTriggers.
 func applyTriggers(log *slog.Logger, configPath string, files []string, pkgs []golist.Package, affected []string) ([]string, error) {
