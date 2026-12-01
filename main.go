@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/quentinalbertone/goaffected/internal/git"
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
 
@@ -98,11 +99,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	log.Debug("options", "dir", opts.dir, "base", opts.base, "tags", opts.tags, "config", opts.config)
 
 	// 1. Files changed since base.
-	files, err := changedFiles(log, opts.dir, opts.base)
+	repoRoot, err := git.RepoRoot(ctx, opts.dir)
+	if err != nil {
+		return err
+	}
+	files, err := git.ChangedFiles(ctx, repoRoot, opts.base)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
 	}
-	log.Debug("changed files", "count", len(files), "files", files)
+	log.Debug("changed files", "repo", repoRoot, "count", len(files), "files", files)
 
 	// 2. Packages of the module, with their imports.
 	modRoot, err := golist.ModuleRoot(ctx, opts.dir)
@@ -161,12 +166,6 @@ func importPaths(pkgs []golist.Package) []string {
 //
 // Each stub keeps the pipeline runnable before its stage exists. A later step
 // (see PLAN.md) replaces the stub body with a call into the real package.
-
-// TODO(step 3): internal/git.ChangedFiles.
-func changedFiles(log *slog.Logger, dir, base string) ([]string, error) {
-	log.Debug("not implemented yet: assuming no changed files", "stage", "git")
-	return nil, nil
-}
 
 // TODO(step 4): internal/affected.OwningPackage. A file is owned by package P
 // only if it is directly in P.Dir, under P.Dir/testdata/, or in P.EmbedFiles.

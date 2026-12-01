@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/quentinalbertone/goaffected/internal/testrepo"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -54,17 +56,37 @@ func TestParseFlags(t *testing.T) {
 	}
 }
 
-// The skeleton must run end to end even while stages are stubs.
+// The pipeline must run end to end even while some stages are stubs.
 func TestRunSkeleton(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := testrepo.New(t, map[string]string{
+		"go.mod": "module example.com/proj\n\ngo 1.22\n",
+		"a/a.go": "package a\n",
+	})
+	testrepo.Git(t, root, "switch", "-q", "-c", "feature")
+	testrepo.Write(t, root, map[string]string{"a/a.go": "package a // changed\n"})
+
 	var stdout, stderr bytes.Buffer
-	if err := run([]string{"-base", "main", "-v"}, &stdout, &stderr); err != nil {
+	if err := run([]string{"-C", root, "-v"}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
 	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want empty", stdout.String())
+	logs := stderr.String()
+	if !strings.Contains(logs, "a/a.go") {
+		t.Errorf("expected the changed file in the debug logs, got:\n%s", logs)
 	}
-	if !strings.Contains(stderr.String(), "not implemented yet") {
-		t.Errorf("expected debug logs for stub stages, got:\n%s", stderr.String())
+	if !strings.Contains(logs, "not implemented yet") {
+		t.Errorf("expected debug logs for stub stages, got:\n%s", logs)
+	}
+	// TODO(step 4): expect example.com/proj/a once files are mapped to packages.
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty while stages are stubs", stdout.String())
+	}
+}
+
+func TestRunNotARepo(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"-C", t.TempDir()}, &stdout, &stderr); err == nil {
+		t.Error("expected an error outside a git repository")
 	}
 }
 
