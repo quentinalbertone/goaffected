@@ -42,7 +42,7 @@ func TestMainModuleOnly(t *testing.T) {
 
 // writeModule creates a module example.com/proj:
 //
-//	a/                  a.go, testdata/x.json
+//	a/                  a.go, testdata/x.json, embed.go embeds templates/t.tmpl
 //	b/                  imports a; b_test.go imports c; x_test.go (package b_test) imports b
 //	c/
 //	e2e/featurea/       //go:build e2e, imports a
@@ -50,14 +50,16 @@ func writeModule(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
-		"go.mod":            "module example.com/proj\n\ngo 1.22\n",
-		"a/a.go":            "package a\n\nfunc A() {}\n",
-		"a/testdata/x.json": "{}\n",
-		"b/b.go":            "package b\n\nimport \"example.com/proj/a\"\n\nfunc B() { a.A() }\n",
-		"b/b_test.go":       "package b\n\nimport _ \"example.com/proj/c\"\n",
-		"b/x_test.go":       "package b_test\n\nimport _ \"example.com/proj/b\"\n",
-		"c/c.go":            "package c\n",
-		"e2e/featurea/f.go": "//go:build e2e\n\npackage featurea\n\nimport _ \"example.com/proj/a\"\n",
+		"go.mod":             "module example.com/proj\n\ngo 1.22\n",
+		"a/a.go":             "package a\n\nfunc A() {}\n",
+		"a/testdata/x.json":  "{}\n",
+		"a/embed.go":         "package a\n\nimport \"embed\"\n\n//go:embed templates/*.tmpl\nvar T embed.FS\n",
+		"a/templates/t.tmpl": "hello\n",
+		"b/b.go":             "package b\n\nimport \"example.com/proj/a\"\n\nfunc B() { a.A() }\n",
+		"b/b_test.go":        "package b\n\nimport _ \"example.com/proj/c\"\n",
+		"b/x_test.go":        "package b_test\n\nimport _ \"example.com/proj/b\"\n",
+		"c/c.go":             "package c\n",
+		"e2e/featurea/f.go":  "//go:build e2e\n\npackage featurea\n\nimport _ \"example.com/proj/a\"\n",
 	}
 	for name, content := range files {
 		path := filepath.Join(root, name)
@@ -92,6 +94,10 @@ func TestLoad(t *testing.T) {
 	want := []string{"example.com/proj/a", "example.com/proj/b", "example.com/proj/c"}
 	if paths := slices.Sorted(maps.Keys(got)); !slices.Equal(paths, want) {
 		t.Fatalf("packages = %v, want %v (e2e is excluded without tags)", paths, want)
+	}
+
+	if a := got["example.com/proj/a"]; !slices.Equal(a.EmbedFiles, []string{"templates/t.tmpl"}) {
+		t.Errorf("a.EmbedFiles = %v, want [templates/t.tmpl]", a.EmbedFiles)
 	}
 
 	b := got["example.com/proj/b"]

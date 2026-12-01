@@ -25,12 +25,16 @@ type Package struct {
 	Imports      []string
 	TestImports  []string // imports of package-internal _test.go files
 	XTestImports []string // imports of external (package foo_test) _test.go files
+	EmbedFiles   []string // files matched by //go:embed, relative to Dir
 	Error        *PackageError
 }
 
 type Module struct {
 	Path string
 	Dir  string
+	// Main is true for the module go list runs in (the one whose go.mod is
+	// used), false for dependencies (module cache or vendor/). In a go.work
+	// workspace, every workspace module is Main.
 	Main bool
 }
 
@@ -47,7 +51,7 @@ func (e *PackageError) Error() string {
 }
 
 // fields limits `go list` output to what Package decodes.
-const fields = "ImportPath,Name,Dir,Standard,Module,Imports,TestImports,XTestImports,Error"
+const fields = "ImportPath,Name,Dir,Standard,Module,Imports,TestImports,XTestImports,EmbedFiles,Error"
 
 // ErrNoModule is returned when the directory is not inside a Go module.
 var ErrNoModule = errors.New("not inside a Go module (no go.mod found)")

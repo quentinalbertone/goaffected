@@ -18,19 +18,20 @@ func TestParseFlags(t *testing.T) {
 		{
 			name: "base only",
 			args: []string{"-base", "main"},
-			want: options{base: "main"},
+			want: options{dir: ".", base: "main"},
 		},
 		{
 			name: "all flags",
-			args: []string{"-base", "abc123", "-tags", "e2e,integration", "-config", "x.yaml", "-v"},
-			want: options{base: "abc123", tags: []string{"e2e", "integration"}, config: "x.yaml", verbose: true},
+			args: []string{"-C", "../repo", "-base", "abc123", "-tags", "e2e,integration", "-config", "x.yaml", "-v"},
+			want: options{dir: "../repo", base: "abc123", tags: []string{"e2e", "integration"}, config: "x.yaml", verbose: true},
 		},
 		{
 			name: "space separated tags",
 			args: []string{"-base", "main", "-tags", "e2e integration"},
-			want: options{base: "main", tags: []string{"e2e", "integration"}},
+			want: options{dir: ".", base: "main", tags: []string{"e2e", "integration"}},
 		},
-		{name: "default base", args: nil, want: options{base: "main"}},
+		{name: "defaults", args: nil, want: options{dir: ".", base: "main"}},
+		{name: "empty dir", args: []string{"-C", ""}, wantErr: errUsage},
 		{name: "empty base", args: []string{"-base", ""}, wantErr: errUsage},
 		{name: "unknown flag", args: []string{"-base", "main", "-nope"}, wantErr: errUsage},
 		{name: "extra argument", args: []string{"-base", "main", "./..."}, wantErr: errUsage},
@@ -45,7 +46,7 @@ func TestParseFlags(t *testing.T) {
 			if tt.wantErr != nil {
 				return
 			}
-			if got.base != tt.want.base || got.config != tt.want.config ||
+			if got.dir != tt.want.dir || got.base != tt.want.base || got.config != tt.want.config ||
 				got.verbose != tt.want.verbose || !slices.Equal(got.tags, tt.want.tags) {
 				t.Errorf("options = %+v, want %+v", got, tt.want)
 			}

@@ -19,6 +19,7 @@ import (
 var errUsage = errors.New("usage error")
 
 type options struct {
+	dir     string
 	base    string
 	tags    []string
 	config  string
@@ -44,6 +45,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	)
 	fs := flag.NewFlagSet("goaffected", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.StringVar(&opts.dir, "C", ".", "run as if started in `dir` (the repository to analyse)")
 	fs.StringVar(&opts.base, "base", "main", "git commit or branch to compare against")
 	fs.StringVar(&tags, "tags", "", "comma-separated build tags passed to go list")
 	fs.StringVar(&opts.config, "config", "", "trigger config file (default: .goaffected.yaml at the repo root, if present)")
@@ -61,6 +63,11 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
+		fs.Usage()
+		return opts, errUsage
+	}
+	if opts.dir == "" {
+		fmt.Fprintln(stderr, "-C must not be empty")
 		fs.Usage()
 		return opts, errUsage
 	}
@@ -88,17 +95,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx := context.Background()
 	log := newLogger(stderr, opts.verbose)
-	log.Debug("options", "base", opts.base, "tags", opts.tags, "config", opts.config)
+	log.Debug("options", "dir", opts.dir, "base", opts.base, "tags", opts.tags, "config", opts.config)
 
 	// 1. Files changed since base.
-	files, err := changedFiles(log, opts.base)
+	files, err := changedFiles(log, opts.dir, opts.base)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
 	}
 	log.Debug("changed files", "count", len(files), "files", files)
 
 	// 2. Packages of the module, with their imports.
-	modRoot, err := golist.ModuleRoot(ctx, ".")
+	modRoot, err := golist.ModuleRoot(ctx, opts.dir)
 	if err != nil {
 		return err
 	}
@@ -156,12 +163,14 @@ func importPaths(pkgs []golist.Package) []string {
 // (see PLAN.md) replaces the stub body with a call into the real package.
 
 // TODO(step 3): internal/git.ChangedFiles.
-func changedFiles(log *slog.Logger, base string) ([]string, error) {
+func changedFiles(log *slog.Logger, dir, base string) ([]string, error) {
 	log.Debug("not implemented yet: assuming no changed files", "stage", "git")
 	return nil, nil
 }
 
-// TODO(step 4): internal/affected.OwningPackage.
+// TODO(step 4): internal/affected.OwningPackage. A file is owned by package P
+// only if it is directly in P.Dir, under P.Dir/testdata/, or in P.EmbedFiles.
+// Anything else (vendor/, .github/, docs/, ...) has no owner.
 func owningPackages(log *slog.Logger, files []string, pkgs []golist.Package) []string {
 	log.Debug("not implemented yet: no file is mapped to a package", "stage", "owning")
 	return nil
