@@ -163,11 +163,19 @@ func TestIntegration(t *testing.T) {
 			want: shopOutput("cmd/shop", "e2e/checkout", "pkg/api", "pkg/order"),
 		},
 		{
-			name: "order test data changed: same as an order change",
+			name: "order test data changed: order alone (api and cmd/shop don't see testdata) + checkout e2e (trigger)",
 			changes: map[string]string{
 				"pkg/order/testdata/discounts.json": `{"WELCOME10": 10, "SUMMER15": 15}` + "\n",
 			},
-			want: shopOutput("cmd/shop", "e2e/checkout", "pkg/api", "pkg/order"),
+			want: shopOutput("e2e/checkout", "pkg/order"),
+		},
+		{
+			name: "order test changed: order alone + checkout e2e (trigger)",
+			changes: map[string]string{
+				"pkg/order/order_test.go": shopFiles["pkg/order/order_test.go"] +
+					"\nfunc TestEmptyTotal(t *testing.T) {\n\tif got := (Order{}).Total(); got != 0 {\n\t\tt.Errorf(\"Total() = %s\", got)\n\t}\n}\n",
+			},
+			want: shopOutput("e2e/checkout", "pkg/order"),
 		},
 		{
 			name: "checkout e2e changed: trigger re-tests order, not its importers (one hop)",

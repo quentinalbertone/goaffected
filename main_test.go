@@ -124,9 +124,14 @@ func TestRun(t *testing.T) {
 			want:    output(testModule, testModule+"/internal/affected", testModule+"/internal/golist"),
 		},
 		{
-			name:    "golist test fixture changed: same as a golist change",
+			name:    "golist test fixture changed: golist alone, its importers don't see testdata",
 			changes: map[string]string{"internal/golist/testdata/list.json": "{\"ImportPath\": \"example.com/b\"}\n"},
-			want:    output(testModule, testModule+"/internal/affected", testModule+"/internal/golist"),
+			want:    output(testModule + "/internal/golist"),
+		},
+		{
+			name:    "golist test added: golist alone, tests aren't compiled into importers",
+			changes: map[string]string{"internal/golist/golist_test.go": "package golist\n"},
+			want:    output(testModule + "/internal/golist"),
 		},
 		{
 			name:    "git changed: only main imports it",
@@ -147,6 +152,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testrepo.Git(t, root, "reset", "-q", "--hard")
+			testrepo.Git(t, root, "clean", "-q", "-fd") // drop files added by the previous case
 			testrepo.Write(t, root, tt.changes)
 
 			var stdout, stderr bytes.Buffer
@@ -209,6 +215,7 @@ func TestRunTriggers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testrepo.Git(t, root, "reset", "-q", "--hard")
+			testrepo.Git(t, root, "clean", "-q", "-fd") // drop files added by the previous case
 			testrepo.Write(t, root, tt.changes)
 
 			var stdout, stderr bytes.Buffer

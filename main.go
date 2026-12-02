@@ -136,13 +136,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	log.Debug("packages loaded", "module", modRoot, "count", len(pkgs), "packages", importPaths(pkgs))
 
 	// 3. Changed files -> packages that own them.
-	changed, unowned := affected.NewOwners(pkgs).Packages(files)
-	log.Debug("changed packages", "count", len(changed), "packages", changed)
+	code, testOnly, unowned := affected.NewOwners(pkgs).Packages(files)
+	log.Debug("changed packages: code (importers affected)", "count", len(code), "packages", code)
+	log.Debug("changed packages: tests or test inputs only (importers not affected)", "count", len(testOnly), "packages", testOnly)
 	log.Debug("files with no owner (ignored unless a trigger matches)", "count", len(unowned), "files", unowned)
 	warnUnowned(log, modRoot, unowned)
 
-	// 4. Walk the reverse import graph from the changed packages.
-	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), changed)
+	// 4. Walk the reverse import graph from the packages whose code changed.
+	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), code)
+	affectedPkgs = append(affectedPkgs, testOnly...)
 	log.Debug("affected packages (graph)", "count", len(affectedPkgs), "packages", affectedPkgs)
 
 	// 5. Add packages from config triggers (one hop: not walked).

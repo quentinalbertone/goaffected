@@ -99,21 +99,91 @@ func TestOwner(t *testing.T) {
 	}
 }
 
+// Packages splits owned files in two: a change to the package's compiled code
+// affects its importers (code), a change only its own tests can see doesn't
+// (testOnly).
 func TestPackages(t *testing.T) {
-	changedFiles := []string{
-		repo + "/internal/golist/golist.go",
-		repo + "/internal/golist/golist_test.go", // same package: reported once
-		repo + "/internal/config/testdata/triggers.yaml",
-		repo + "/docs/usage.md",
-		repo + "/vendor/go.yaml.in/yaml/v3/yaml.go",
+	tests := []struct {
+		name     string
+		changed  []string // relative to the repo root
+		code     []string
+		testOnly []string
+		unowned  []string // relative to the repo root
+	}{
+		{
+			name:    "Go file: compiled into the package, importers affected",
+			changed: []string{"internal/golist/golist.go"},
+			code:    []string{golistP},
+		},
+		{
+			name:    "Go file excluded by build tags, or deleted: still code",
+			changed: []string{"internal/git/git_windows.go"},
+			code:    []string{git},
+		},
+		{
+			name:    "embedded file: compiled into the package, importers affected",
+			changed: []string{"internal/config/defaults/goaffected.yaml"},
+			code:    []string{configPkg},
+		},
+		{
+			name:     "test file: never compiled into importers",
+			changed:  []string{"internal/golist/golist_test.go"},
+			testOnly: []string{golistP},
+		},
+		{
+			name:     "testdata fixture: read by the package's own tests",
+			changed:  []string{"internal/config/testdata/triggers.yaml"},
+			testOnly: []string{configPkg},
+		},
+		{
+			name:     "Go file under testdata: a fixture, not code",
+			changed:  []string{"internal/golist/testdata/modules/vendored/main.go"},
+			testOnly: []string{golistP},
+		},
+		{
+			name:     "non-Go file next to the code, not embedded",
+			changed:  []string{"internal/affected/README.md"},
+			testOnly: []string{affected},
+		},
+		{
+			name:     "go.mod at the root: the root package alone (dependency bumps need a trigger)",
+			changed:  []string{"go.mod"},
+			testOnly: []string{mainPkg},
+		},
+		{
+			name:    "code and test changed in the same package: listed once, as code",
+			changed: []string{"internal/golist/golist.go", "internal/golist/golist_test.go"},
+			code:    []string{golistP},
+		},
+		{
+			name:     "a mix",
+			changed:  []string{"internal/git/git.go", "internal/config/config_test.go", "docs/usage.md", "vendor/go.yaml.in/yaml/v3/yaml.go"},
+			code:     []string{git},
+			testOnly: []string{configPkg},
+			unowned:  []string{"docs/usage.md", "vendor/go.yaml.in/yaml/v3/yaml.go"},
+		},
 	}
-	pkgs, unowned := NewOwners(goaffectedPackages).Packages(changedFiles)
-
-	if want := []string{configPkg, golistP}; !slices.Equal(pkgs, want) {
-		t.Errorf("changed packages = %v, want %v", pkgs, want)
+	owners := NewOwners(goaffectedPackages)
+	abs := func(files []string) []string {
+		var out []string
+		for _, f := range files {
+			out = append(out, repo+"/"+f)
+		}
+		return out
 	}
-	if want := []string{repo + "/docs/usage.md", repo + "/vendor/go.yaml.in/yaml/v3/yaml.go"}; !slices.Equal(unowned, want) {
-		t.Errorf("unowned files = %v, want %v", unowned, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, testOnly, unowned := owners.Packages(abs(tt.changed))
+			if !slices.Equal(code, tt.code) {
+				t.Errorf("code = %v, want %v", code, tt.code)
+			}
+			if !slices.Equal(testOnly, tt.testOnly) {
+				t.Errorf("testOnly = %v, want %v", testOnly, tt.testOnly)
+			}
+			if want := abs(tt.unowned); !slices.Equal(unowned, want) {
+				t.Errorf("unowned = %v, want %v", unowned, want)
+			}
+		})
 	}
 }
 

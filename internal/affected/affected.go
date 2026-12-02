@@ -9,6 +9,7 @@ package affected
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
@@ -62,18 +63,56 @@ func (o *Owners) owner(file string) (string, bool) {
 	}
 }
 
-// Packages maps files to their owning packages. It returns the sorted,
-// de-duplicated import paths, and the files that have no owner.
-func (o *Owners) Packages(files []string) (pkgs, unowned []string) {
+// affectsImporters reports whether a change to file, owned by a package, can
+// change what the package's importers compile:
+//
+//   - a non-test .go file directly in the package dir: yes, even if it was
+//     deleted or is excluded by the current build tags (the rule uses the
+//     name, not go list's GoFiles, which only has existing, selected files);
+//   - a file embedded by a non-test //go:embed: yes, it is compiled in;
+//   - anything else (*_test.go, testdata/, YAML or templates read at run
+//     time): no, only the package's own tests can see it.
+//
+// v1 supports pure Go only: cgo and assembly sources (.c, .s, ...) count as
+// "anything else".
+func (o *Owners) affectsImporters(file string) bool {
+	file = filepath.Clean(file)
+	if _, ok := o.embedded[file]; ok {
+		return true
+	}
+	if _, ok := o.byDir[filepath.Dir(file)]; !ok {
+		return false // owned through testdata/ (go list never reports testdata packages)
+	}
+	return filepath.Ext(file) == ".go" && !strings.HasSuffix(file, "_test.go")
+}
+
+// Packages maps files to their owning packages, as sorted, de-duplicated
+// import paths:
+//   - code: packages whose compiled code changed; their importers are affected;
+//   - testOnly: packages where only tests or test inputs changed; they are
+//     affected alone. A package already in code is not repeated here.
+//
+// unowned lists the files that have no owner.
+func (o *Owners) Packages(files []string) (code, testOnly, unowned []string) {
 	for _, f := range files {
-		if pkg, ok := o.owner(f); ok {
-			pkgs = append(pkgs, pkg)
-		} else {
+		pkg, ok := o.owner(f)
+		switch {
+		case !ok:
 			unowned = append(unowned, f)
+		case o.affectsImporters(f):
+			code = append(code, pkg)
+		default:
+			testOnly = append(testOnly, pkg)
 		}
 	}
-	slices.Sort(pkgs)
-	return slices.Compact(pkgs), unowned
+	slices.Sort(code)
+	code = slices.Compact(code)
+	testOnly = slices.DeleteFunc(testOnly, func(p string) bool {
+		_, inCode := slices.BinarySearch(code, p)
+		return inCode
+	})
+	slices.Sort(testOnly)
+	return code, slices.Compact(testOnly), unowned
 }
 
 // ReverseGraph returns, for each package, the packages that import it,
