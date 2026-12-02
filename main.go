@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/quentinalbertone/goaffected/internal/affected"
+	"github.com/quentinalbertone/goaffected/internal/config"
 	"github.com/quentinalbertone/goaffected/internal/git"
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
@@ -106,6 +108,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	cfg, cfgPath, err := loadConfig(log, opts.config, opts.dir, repoRoot)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
 	files, err := git.ChangedFiles(ctx, repoRoot, opts.base)
 	if err != nil {
 		return fmt.Errorf("listing changed files: %w", err)
@@ -138,13 +144,43 @@ func run(args []string, stdout, stderr io.Writer) error {
 	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), changed)
 	log.Debug("affected packages (graph)", "count", len(affectedPkgs), "packages", affectedPkgs)
 
-	// 5. Add packages from config triggers (one hop).
-	affectedPkgs, err = applyTriggers(log, opts.config, files, pkgs, affectedPkgs)
-	if err != nil {
-		return fmt.Errorf("applying triggers: %w", err)
+	// 5. Add packages from config triggers (one hop: not walked).
+	for _, f := range affected.ApplyTriggers(cfg.Triggers, repoRoot, modRoot, files, pkgs) {
+		trigger := fmt.Sprintf("triggers[%d]", f.Index)
+		log.Debug("trigger fired", "config", cfgPath, "trigger", trigger, "files", f.Files, "packages", f.Packages)
+		for _, pattern := range f.Unknown {
+			log.Warn("trigger pattern matches no package (typo, or excluded by build tags: see -tags)", "config", cfgPath, "trigger", trigger, "pattern", pattern)
+		}
+		affectedPkgs = append(affectedPkgs, f.Packages...)
 	}
 
 	return printPackages(stdout, affectedPkgs)
+}
+
+// loadConfig loads the -config file (relative to the -C dir), or else
+// .goaffected.yaml at the repo root if it exists. No config means no triggers.
+func loadConfig(log *slog.Logger, flagPath, dir, repoRoot string) (config.Config, string, error) {
+	if flagPath == "" {
+		path := filepath.Join(repoRoot, config.DefaultFile)
+		cfg, err := config.Load(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			log.Debug("no config file, no triggers", "path", path)
+			return config.Config{}, "", nil
+		}
+		if err == nil {
+			log.Debug("config loaded", "path", path, "triggers", len(cfg.Triggers))
+		}
+		return cfg, path, err
+	}
+	path := flagPath
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	cfg, err := config.Load(path)
+	if err == nil {
+		log.Debug("config loaded", "path", path, "triggers", len(cfg.Triggers))
+	}
+	return cfg, path, err
 }
 
 // warnUnowned flags unowned files that probably should have been analysed:
@@ -204,15 +240,4 @@ func importPaths(pkgs []golist.Package) []string {
 		paths[i] = p.ImportPath
 	}
 	return paths
-}
-
-// --- Stubs -------------------------------------------------------------------
-//
-// Each stub keeps the pipeline runnable before its stage exists. A later step
-// (see PLAN.md) replaces the stub body with a call into the real package.
-
-// TODO(step 6): internal/config.Load + internal/affected.ApplyTriggers.
-func applyTriggers(log *slog.Logger, configPath string, files []string, pkgs []golist.Package, affected []string) ([]string, error) {
-	log.Debug("not implemented yet: no trigger applied", "stage", "triggers")
-	return affected, nil
 }

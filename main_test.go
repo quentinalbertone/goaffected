@@ -156,12 +156,111 @@ func TestRun(t *testing.T) {
 			if got := stdout.String(); got != tt.want {
 				t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, tt.want, stderr.String())
 			}
-			// TODO(step 6): drop once triggers are implemented.
-			if !strings.Contains(stderr.String(), "not implemented yet") {
-				t.Errorf("expected debug logs for stub stages, got:\n%s", stderr.String())
+		})
+	}
+}
+
+// Triggers from .goaffected.yaml add packages the import graph can't see.
+func TestRunTriggers(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		// e2e suite that doesn't import the code it tests (it runs the binary).
+		"e2e/cli/cli_test.go": "package cli\n",
+		".goaffected.yaml": `triggers:
+  - files: [go.mod, go.sum]
+    test: all
+  - files: [internal/git/]           # git changed: run the CLI e2e suite
+    test: [./e2e/cli]
+  - files: [e2e/cli/]                # e2e changed: re-test git, not its importers
+    test: [./internal/git]
+  - files: [docs/usage.md]
+    test: [./e2e/missing]            # typo
+`,
+	})
+
+	tests := []struct {
+		name     string
+		changes  map[string]string
+		want     string
+		wantWarn string // substring expected on stderr, "" = no warning
+	}{
+		{
+			name:    "git changed: graph (main) + trigger (e2e/cli)",
+			changes: map[string]string{"internal/git/git.go": "package git // changed\n"},
+			want:    output(testModule, testModule+"/e2e/cli", testModule+"/internal/git"),
+		},
+		{
+			name:    "e2e changed: trigger adds git but not main (one hop)",
+			changes: map[string]string{"e2e/cli/cli_test.go": "package cli // new case\n"},
+			want:    output(testModule+"/e2e/cli", testModule+"/internal/git"),
+		},
+		{
+			name:    "go.mod changed: everything",
+			changes: map[string]string{"go.mod": "module " + testModule + "\n\ngo 1.23\n"},
+			want: output(testModule, testModule+"/e2e/cli", testModule+"/internal/affected",
+				testModule+"/internal/git", testModule+"/internal/golist"),
+		},
+		{
+			name:     "pattern matching no package: warning, nothing added",
+			changes:  map[string]string{"docs/usage.md": "# updated\n"},
+			want:     "",
+			wantWarn: `trigger pattern matches no package`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testrepo.Git(t, root, "reset", "-q", "--hard")
+			testrepo.Write(t, root, tt.changes)
+
+			var stdout, stderr bytes.Buffer
+			if err := run([]string{"-C", root}, &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, tt.want, stderr.String())
+			}
+			if tt.wantWarn == "" && stderr.Len() != 0 {
+				t.Errorf("unexpected stderr:\n%s", stderr.String())
+			}
+			if tt.wantWarn != "" && !strings.Contains(stderr.String(), tt.wantWarn) {
+				t.Errorf("stderr should contain %q, got:\n%s", tt.wantWarn, stderr.String())
 			}
 		})
 	}
+}
+
+func TestRunConfigFlag(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		"ci/goaffected.yaml": "triggers:\n  - files: [docs/]\n    test: [./internal/golist]\n",
+		"ci/broken.yaml":     "triggers:\n  - file: [docs/]\n    test: all\n",
+	})
+	testrepo.Write(t, root, map[string]string{"docs/usage.md": "# updated\n"})
+
+	t.Run("relative to -C", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"-C", root, "-config", "ci/goaffected.yaml"}, &stdout, &stderr); err != nil {
+			t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+		}
+		if got, want := stdout.String(), output(testModule+"/internal/golist"); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+	t.Run("missing file is an error when given explicitly", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"-C", root, "-config", "ci/nope.yaml"}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "ci/nope.yaml") {
+			t.Errorf("err = %v, want an error naming ci/nope.yaml", err)
+		}
+	})
+	t.Run("invalid file fails before anything is printed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"-C", root, "-config", "ci/broken.yaml"}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "field file not found") {
+			t.Errorf("err = %v, want the YAML error", err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
 }
 
 // e2e tests behind a build tag are invisible to go list without -tags: the

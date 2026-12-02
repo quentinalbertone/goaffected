@@ -12,19 +12,19 @@ import (
 const repo = "/home/dev/go/src/github.com/quentinalbertone/goaffected"
 
 const (
-	mainPkg  = "github.com/quentinalbertone/goaffected" // main.go at the repo root
-	affected = "github.com/quentinalbertone/goaffected/internal/affected"
-	config   = "github.com/quentinalbertone/goaffected/internal/config"
-	git      = "github.com/quentinalbertone/goaffected/internal/git"
-	golistP  = "github.com/quentinalbertone/goaffected/internal/golist"
-	testrepo = "github.com/quentinalbertone/goaffected/internal/testrepo"
+	mainPkg   = "github.com/quentinalbertone/goaffected" // main.go at the repo root
+	affected  = "github.com/quentinalbertone/goaffected/internal/affected"
+	configPkg = "github.com/quentinalbertone/goaffected/internal/config"
+	git       = "github.com/quentinalbertone/goaffected/internal/git"
+	golistP   = "github.com/quentinalbertone/goaffected/internal/golist"
+	testrepo  = "github.com/quentinalbertone/goaffected/internal/testrepo"
 )
 
 var goaffectedPackages = []golist.Package{
 	{
 		ImportPath:  mainPkg,
 		Dir:         repo,
-		Imports:     []string{"context", "flag", "fmt", affected, config, git, golistP},
+		Imports:     []string{"context", "flag", "fmt", affected, configPkg, git, golistP},
 		TestImports: []string{"bytes", "testing", testrepo},
 	},
 	{
@@ -34,7 +34,7 @@ var goaffectedPackages = []golist.Package{
 		TestImports: []string{"testing"},
 	},
 	{
-		ImportPath:  config,
+		ImportPath:  configPkg,
 		Dir:         repo + "/internal/config",
 		Imports:     []string{"embed", "go.yaml.in/yaml/v3"},
 		EmbedFiles:  []string{"defaults/goaffected.yaml"}, // //go:embed defaults/goaffected.yaml
@@ -74,11 +74,11 @@ func TestOwner(t *testing.T) {
 		{"any file at the root, since the root is a package", "PLAN.md", mainPkg},
 
 		// Test fixtures belong to the package whose tests read them, however deep.
-		{"testdata fixture", "internal/config/testdata/triggers.yaml", config},
+		{"testdata fixture", "internal/config/testdata/triggers.yaml", configPkg},
 		{"nested testdata fixture", "internal/golist/testdata/modules/vendored/go.mod", golistP},
 
 		// Embedded files belong to the package that embeds them.
-		{"embedded default config", "internal/config/defaults/goaffected.yaml", config},
+		{"embedded default config", "internal/config/defaults/goaffected.yaml", configPkg},
 		{"same folder, but not embedded", "internal/config/defaults/example.yaml", ""},
 
 		// Everything else is ignored, even though the repo root is a package.
@@ -109,7 +109,7 @@ func TestPackages(t *testing.T) {
 	}
 	pkgs, unowned := NewOwners(goaffectedPackages).Packages(changedFiles)
 
-	if want := []string{config, golistP}; !slices.Equal(pkgs, want) {
+	if want := []string{configPkg, golistP}; !slices.Equal(pkgs, want) {
 		t.Errorf("changed packages = %v, want %v", pkgs, want)
 	}
 	if want := []string{repo + "/docs/usage.md", repo + "/vendor/go.yaml.in/yaml/v3/yaml.go"}; !slices.Equal(unowned, want) {
@@ -169,8 +169,8 @@ func TestWalk(t *testing.T) {
 		},
 		{
 			name:    "several packages: union of their importers",
-			changed: []string{git, config},
-			want:    []string{mainPkg, config, git},
+			changed: []string{git, configPkg},
+			want:    []string{mainPkg, configPkg, git},
 		},
 		{
 			name:    "nothing changed",
