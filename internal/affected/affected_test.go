@@ -2,9 +2,12 @@ package affected
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/quentinalbertone/goaffected/internal/config"
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
 
@@ -188,25 +191,54 @@ func TestPackages(t *testing.T) {
 }
 
 func TestReverseGraph(t *testing.T) {
-	reverse := ReverseGraph(goaffectedPackages)
+	g := ReverseGraph(goaffectedPackages)
 
-	importers := func(pkg string) []string { return slices.Sorted(slices.Values(reverse[pkg])) }
+	// Only goaffected's own packages are shown: std imports (context, fmt,
+	// testing, ...) get edges too, but no package of the module needs them.
+	want := Graph{
+		code: map[string][]string{
+			affected:  {mainPkg},
+			configPkg: {mainPkg},
+			git:       {mainPkg},
+			golistP:   {mainPkg, affected},
+		},
+		test: map[string][]string{
+			// testrepo is only imported by _test.go files.
+			testrepo: {mainPkg, git},
+			// Not here:
+			//   - golist itself: its example_test.go (package golist_test)
+			//     imports golist, a self-edge;
+			//   - mainPkg: nothing imports a main package.
+		},
+	}
+	moduleOnly := func(m map[string][]string) map[string][]string {
+		out := map[string][]string{}
+		for dep, importers := range m {
+			if dep == mainPkg || strings.HasPrefix(dep, mainPkg+"/") {
+				out[dep] = importers
+			}
+		}
+		return out
+	}
+	if got := moduleOnly(g.code); !reflect.DeepEqual(got, want.code) {
+		t.Errorf("code importers:\n got  %v\n want %v", got, want.code)
+	}
+	if got := moduleOnly(g.test); !reflect.DeepEqual(got, want.test) {
+		t.Errorf("test importers:\n got  %v\n want %v", got, want.test)
+	}
+}
 
-	if got, want := importers(golistP), []string{mainPkg, affected}; !slices.Equal(got, want) {
-		t.Errorf("importers of golist = %v, want %v", got, want)
+// A package imported by both the code and the tests of another one has a
+// code edge only.
+func TestReverseGraphCodeAndTestImport(t *testing.T) {
+	g := ReverseGraph([]golist.Package{
+		{ImportPath: git, Imports: []string{golistP}, TestImports: []string{golistP}},
+	})
+	if got := g.code[golistP]; !slices.Equal(got, []string{git}) {
+		t.Errorf("code importers of golist = %v, want [git]", got)
 	}
-	// testrepo is only imported by tests: those edges count too.
-	if got, want := importers(testrepo), []string{mainPkg, git}; !slices.Equal(got, want) {
-		t.Errorf("importers of testrepo = %v, want %v", got, want)
-	}
-	// golist's own example_test.go (package golist_test) must not make golist
-	// an importer of itself.
-	if slices.Contains(reverse[golistP], golistP) {
-		t.Errorf("golist must not import itself: %v", reverse[golistP])
-	}
-	// Nothing imports a main package.
-	if got := reverse[mainPkg]; len(got) != 0 {
-		t.Errorf("importers of the main package = %v, want none", got)
+	if got := g.test[golistP]; len(got) != 0 {
+		t.Errorf("test importers of golist = %v, want none", got)
 	}
 }
 
@@ -250,7 +282,7 @@ func TestWalk(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Walk(reverse, tt.changed); !slices.Equal(got, tt.want) {
+			if got := Walk(reverse, tt.changed, config.TestImportsTransitive); !slices.Equal(got, tt.want) {
 				t.Errorf("Walk(%v)\n got  %v\n want %v", tt.changed, got, tt.want)
 			}
 		})
@@ -265,7 +297,79 @@ func TestWalkTestImportCycle(t *testing.T) {
 		{ImportPath: git, TestImports: []string{testrepo}},
 		{ImportPath: testrepo, Imports: []string{git}},
 	})
-	if got, want := Walk(reverse, []string{git}), []string{git, testrepo}; !slices.Equal(got, want) {
+	if got, want := Walk(reverse, []string{git}, config.TestImportsTransitive), []string{git, testrepo}; !slices.Equal(got, want) {
 		t.Errorf("Walk = %v, want %v", got, want)
+	}
+}
+
+// An HTTP service where test imports fan out: pkg/server registers every
+// handler, pkg/testserver starts the real server for tests, and every
+// handler's tests use testserver.
+//
+//	main.go → pkg/server → handlers/{orders,users} → pkg/render
+//	pkg/testserver → pkg/server
+//	handlers/{orders,users} tests → pkg/testserver
+const (
+	svcRoot       = "github.com/quentinalbertone/goaffected"
+	svcServer     = svcRoot + "/pkg/server"
+	svcTestserver = svcRoot + "/pkg/testserver"
+	svcOrders     = svcRoot + "/handlers/orders"
+	svcUsers      = svcRoot + "/handlers/users"
+	svcRender     = svcRoot + "/pkg/render"
+)
+
+var servicePackages = []golist.Package{
+	{ImportPath: svcRoot, Imports: []string{svcServer}},
+	{ImportPath: svcServer, Imports: []string{svcOrders, svcUsers}},
+	{ImportPath: svcTestserver, Imports: []string{svcServer}},
+	{ImportPath: svcOrders, Imports: []string{svcRender}, XTestImports: []string{svcOrders, svcTestserver}},
+	{ImportPath: svcUsers, Imports: []string{svcRender}, XTestImports: []string{svcUsers, svcTestserver}},
+	{ImportPath: svcRender},
+}
+
+func TestWalkTestImports(t *testing.T) {
+	g := ReverseGraph(servicePackages)
+	tests := []struct {
+		name       string
+		changed    []string
+		transitive []string
+		direct     []string
+	}{
+		{
+			name:    "one handler changed: direct doesn't re-test the other handlers through testserver",
+			changed: []string{svcOrders},
+			// orders → server → testserver, then testserver's test importers: users.
+			transitive: []string{svcRoot, svcOrders, svcUsers, svcServer, svcTestserver},
+			direct:     []string{svcRoot, svcOrders, svcServer, svcTestserver},
+		},
+		{
+			name:    "testserver changed: its test importers are re-tested in both modes",
+			changed: []string{svcTestserver},
+			// transitive keeps walking: the handlers are imported by server.
+			transitive: []string{svcRoot, svcOrders, svcUsers, svcServer, svcTestserver},
+			direct:     []string{svcOrders, svcUsers, svcTestserver},
+		},
+		{
+			name:       "server changed: direct stops at testserver (add a trigger to run the handlers)",
+			changed:    []string{svcServer},
+			transitive: []string{svcRoot, svcOrders, svcUsers, svcServer, svcTestserver},
+			direct:     []string{svcRoot, svcServer, svcTestserver},
+		},
+		{
+			name:       "shared code changed: code imports are walked in both modes",
+			changed:    []string{svcRender},
+			transitive: []string{svcRoot, svcOrders, svcUsers, svcRender, svcServer, svcTestserver},
+			direct:     []string{svcRoot, svcOrders, svcUsers, svcRender, svcServer, svcTestserver},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Walk(g, tt.changed, config.TestImportsTransitive); !slices.Equal(got, tt.transitive) {
+				t.Errorf("transitive:\n got  %v\n want %v", got, tt.transitive)
+			}
+			if got := Walk(g, tt.changed, config.TestImportsDirect); !slices.Equal(got, tt.direct) {
+				t.Errorf("direct:\n got  %v\n want %v", got, tt.direct)
+			}
+		})
 	}
 }

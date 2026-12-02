@@ -18,7 +18,46 @@ import (
 const DefaultFile = ".goaffected.yaml"
 
 type Config struct {
-	Triggers []Trigger `yaml:"triggers"`
+	// TestImports is empty when the file doesn't set it: the caller picks
+	// the default (TestImportsTransitive) or the -test-imports flag.
+	TestImports TestImports `yaml:"test_imports"`
+	Triggers    []Trigger   `yaml:"triggers"`
+}
+
+// TestImports says how far a change travels through test imports (a
+// package imported by another package's _test.go files only).
+type TestImports string
+
+const (
+	// TestImportsTransitive follows test imports like code imports: a
+	// package is re-tested whenever anything compiled into its test binary
+	// changed, which is what go test's cache would re-run. The default.
+	TestImportsTransitive TestImports = "transitive"
+
+	// TestImportsDirect follows a test import only from a package whose own
+	// files changed, and only one hop. Example: handlers' tests import
+	// testserver, which imports the whole server. A change in testserver
+	// re-tests the handlers; a change in one handler re-tests server and
+	// testserver, but not every other handler.
+	TestImportsDirect TestImports = "direct"
+)
+
+// ParseTestImports validates a test_imports value (config or flag).
+func ParseTestImports(s string) (TestImports, error) {
+	switch m := TestImports(s); m {
+	case TestImportsTransitive, TestImportsDirect:
+		return m, nil
+	}
+	return "", fmt.Errorf(`test_imports must be "transitive" or "direct", got %q`, s)
+}
+
+func (t *TestImports) UnmarshalYAML(n *yaml.Node) error {
+	m, err := ParseTestImports(n.Value)
+	if n.Kind != yaml.ScalarNode || err != nil {
+		return fmt.Errorf(`line %d: test_imports must be "transitive" or "direct"`, n.Line)
+	}
+	*t = m
+	return nil
 }
 
 // Trigger means: if one of Files changed, also test the Test packages. The

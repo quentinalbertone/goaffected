@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/quentinalbertone/goaffected/internal/config"
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
 
@@ -115,26 +116,47 @@ func (o *Owners) Packages(files []string) (code, testOnly, unowned []string) {
 	return code, slices.Compact(testOnly), unowned
 }
 
-// ReverseGraph returns, for each package, the packages that import it,
-// counting test imports (TestImports and XTestImports). Self-edges (an
-// external test package importing its own package) are dropped.
-func ReverseGraph(pkgs []golist.Package) map[string][]string {
-	reverse := map[string][]string{}
+// Graph is the reverse import graph: for each package, the packages that
+// import it. Code and test imports are kept apart, so that Walk can treat
+// test imports differently (see config.TestImports).
+type Graph struct {
+	code map[string][]string // imported by non-test code (Imports)
+	test map[string][]string // imported only by tests (TestImports, XTestImports)
+}
+
+// ReverseGraph builds the reverse import graph of pkgs. A package imported
+// by both the code and the tests of another package only has a code edge.
+// Self-edges (an external test package importing its own package) are
+// dropped.
+func ReverseGraph(pkgs []golist.Package) Graph {
+	g := Graph{code: map[string][]string{}, test: map[string][]string{}}
 	for _, p := range pkgs {
-		deps := slices.Concat(p.Imports, p.TestImports, p.XTestImports)
-		slices.Sort(deps)
-		for _, dep := range slices.Compact(deps) {
-			if dep != p.ImportPath {
-				reverse[dep] = append(reverse[dep], p.ImportPath)
+		code := map[string]bool{p.ImportPath: true}
+		for _, dep := range p.Imports {
+			if !code[dep] {
+				code[dep] = true
+				g.code[dep] = append(g.code[dep], p.ImportPath)
+			}
+		}
+		test := map[string]bool{}
+		for _, dep := range slices.Concat(p.TestImports, p.XTestImports) {
+			if !code[dep] && !test[dep] {
+				test[dep] = true
+				g.test[dep] = append(g.test[dep], p.ImportPath)
 			}
 		}
 	}
-	return reverse
+	return g
 }
 
-// Walk returns the changed packages plus every package that imports one of
-// them, directly or transitively, sorted.
-func Walk(reverse map[string][]string, changed []string) []string {
+// Walk returns the changed packages plus the packages affected by them,
+// sorted. Code imports are always followed transitively. Test imports depend
+// on mode:
+//   - transitive (or empty): followed like code imports;
+//   - direct: only the test importers of the changed packages themselves are
+//     added, and the walk doesn't continue from them.
+func Walk(g Graph, changed []string, mode config.TestImports) []string {
+	direct := mode == config.TestImportsDirect
 	seen := map[string]bool{}
 	queue := slices.Clone(changed)
 	for len(queue) > 0 {
@@ -144,7 +166,17 @@ func Walk(reverse map[string][]string, changed []string) []string {
 			continue
 		}
 		seen[p] = true
-		queue = append(queue, reverse[p]...)
+		queue = append(queue, g.code[p]...)
+		if !direct {
+			queue = append(queue, g.test[p]...)
+		}
+	}
+	if direct {
+		for _, p := range changed {
+			for _, importer := range g.test[p] {
+				seen[importer] = true
+			}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for p := range seen {

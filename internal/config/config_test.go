@@ -43,6 +43,25 @@ triggers:
 	}
 }
 
+func TestParseTestImports(t *testing.T) {
+	for _, mode := range []TestImports{TestImportsDirect, TestImportsTransitive} {
+		cfg, err := Parse(strings.NewReader("test_imports: " + string(mode) + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TestImports != mode {
+			t.Errorf("test_imports = %q, want %q", cfg.TestImports, mode)
+		}
+	}
+	cfg, err := Parse(strings.NewReader("triggers: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TestImports != "" {
+		t.Errorf("unset test_imports = %q, want empty (the caller picks the default)", cfg.TestImports)
+	}
+}
+
 func TestParseEmptyFile(t *testing.T) {
 	cfg, err := Parse(strings.NewReader("# no triggers yet\n"))
 	if err != nil {
@@ -68,6 +87,11 @@ func TestParseErrors(t *testing.T) {
 			name:    "test is neither all nor a list",
 			file:    "triggers:\n  - files: [go.mod]\n    test: everything\n",
 			wantErr: `line 3: test must be "all"`,
+		},
+		{
+			name:    "test_imports with an unknown value",
+			file:    "test_imports: shallow\n",
+			wantErr: `line 1: test_imports must be "transitive" or "direct"`,
 		},
 		{
 			name:    "missing files",

@@ -30,6 +30,9 @@ type options struct {
 	tags    []string
 	config  string
 	verbose bool
+	// testImports is the -test-imports flag; empty means "use the config,
+	// else transitive".
+	testImports config.TestImports
 }
 
 func main() {
@@ -46,8 +49,9 @@ func main() {
 
 func parseFlags(args []string, stderr io.Writer) (options, error) {
 	var (
-		opts options
-		tags string
+		opts        options
+		tags        string
+		testImports string
 	)
 	fs := flag.NewFlagSet("goaffected", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -55,6 +59,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&opts.base, "base", "main", "git commit or branch to compare against")
 	fs.StringVar(&tags, "tags", "", "comma-separated build tags passed to go list")
 	fs.StringVar(&opts.config, "config", "", "trigger config file (default: .goaffected.yaml at the repo root, if present)")
+	fs.StringVar(&testImports, "test-imports", "", "`mode` for test imports, transitive or direct: how far changes travel through _test.go imports (default: test_imports from the config, else transitive)")
 	fs.BoolVar(&opts.verbose, "v", false, "print debug logs on stderr")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "Usage: goaffected [-base <commit|branch>] [flags]")
@@ -83,6 +88,13 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	if opts.base == "" {
 		return opts, usageError("-base is required")
 	}
+	if testImports != "" {
+		mode, err := config.ParseTestImports(testImports)
+		if err != nil {
+			return opts, usageError("-test-imports: " + err.Error())
+		}
+		opts.testImports = mode
+	}
 	opts.tags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
 	return opts, nil
 }
@@ -102,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx := context.Background()
 	log := newLogger(stderr, opts.verbose)
-	log.Debug("options", "dir", opts.dir, "base", opts.base, "tags", opts.tags, "config", opts.config)
+	log.Debug("options", "dir", opts.dir, "base", opts.base, "tags", opts.tags, "config", opts.config, "test-imports", opts.testImports)
 
 	// 1. Files changed since base.
 	repoRoot, err := git.RepoRoot(ctx, opts.dir)
@@ -143,7 +155,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	warnUnowned(log, modRoot, unowned)
 
 	// 4. Walk the reverse import graph from the packages whose code changed.
-	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), code)
+	mode := testImportsMode(opts.testImports, cfg.TestImports)
+	log.Debug("test imports", "mode", mode)
+	affectedPkgs := affected.Walk(affected.ReverseGraph(pkgs), code, mode)
 	affectedPkgs = append(affectedPkgs, testOnly...)
 	log.Debug("affected packages (graph)", "count", len(affectedPkgs), "packages", affectedPkgs)
 
@@ -158,6 +172,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 
 	return printPackages(stdout, affectedPkgs)
+}
+
+// testImportsMode picks the -test-imports flag, else the config's
+// test_imports, else transitive.
+func testImportsMode(flagMode, cfgMode config.TestImports) config.TestImports {
+	switch {
+	case flagMode != "":
+		return flagMode
+	case cfgMode != "":
+		return cfgMode
+	}
+	return config.TestImportsTransitive
 }
 
 // loadConfig loads the -config file (relative to the -C dir), or else

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/quentinalbertone/goaffected/internal/config"
 	"github.com/quentinalbertone/goaffected/internal/testrepo"
 )
 
@@ -33,6 +34,12 @@ func TestParseFlags(t *testing.T) {
 			args: []string{"-base", "main", "-tags", "e2e integration"},
 			want: options{dir: ".", base: "main", tags: []string{"e2e", "integration"}},
 		},
+		{
+			name: "test imports",
+			args: []string{"-test-imports", "direct"},
+			want: options{dir: ".", base: "main", testImports: config.TestImportsDirect},
+		},
+		{name: "unknown test imports mode", args: []string{"-test-imports", "shallow"}, wantErr: errUsage},
 		{name: "defaults", args: nil, want: options{dir: ".", base: "main"}},
 		{name: "empty dir", args: []string{"-C", ""}, wantErr: errUsage},
 		{name: "empty base", args: []string{"-base", ""}, wantErr: errUsage},
@@ -50,7 +57,7 @@ func TestParseFlags(t *testing.T) {
 				return
 			}
 			if got.dir != tt.want.dir || got.base != tt.want.base || got.config != tt.want.config ||
-				got.verbose != tt.want.verbose || !slices.Equal(got.tags, tt.want.tags) {
+				got.verbose != tt.want.verbose || !slices.Equal(got.tags, tt.want.tags) || got.testImports != tt.want.testImports {
 				t.Errorf("options = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -268,6 +275,54 @@ func TestRunConfigFlag(t *testing.T) {
 			t.Errorf("stdout = %q, want empty", stdout.String())
 		}
 	})
+}
+
+// An HTTP service: each handler's tests start the real server through
+// testserver, which imports pkg/server, which registers every handler.
+// With test_imports: transitive, any handler change re-tests all handlers.
+func TestRunTestImports(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := testrepo.New(t, map[string]string{
+		"go.mod":                         "module " + testModule + "\n\ngo 1.22\n",
+		"main.go":                        "package main\n\nimport _ \"" + testModule + "/pkg/server\"\n\nfunc main() {}\n",
+		"pkg/server/server.go":           "package server\n\nimport (\n\t_ \"" + testModule + "/handlers/orders\"\n\t_ \"" + testModule + "/handlers/users\"\n)\n",
+		"pkg/testserver/testserver.go":   "package testserver\n\nimport _ \"" + testModule + "/pkg/server\"\n",
+		"handlers/orders/orders.go":      "package orders\n",
+		"handlers/orders/orders_test.go": "package orders_test\n\nimport _ \"" + testModule + "/pkg/testserver\"\n",
+		"handlers/users/users.go":        "package users\n",
+		"handlers/users/users_test.go":   "package users_test\n\nimport _ \"" + testModule + "/pkg/testserver\"\n",
+		"ci/direct.yaml":                 "test_imports: direct\n",
+	})
+	testrepo.Git(t, root, "switch", "-q", "-c", "feature")
+	testrepo.Write(t, root, map[string]string{"handlers/orders/orders.go": "package orders // new endpoint\n"})
+
+	var (
+		all = output(testModule, testModule+"/handlers/orders", testModule+"/handlers/users",
+			testModule+"/pkg/server", testModule+"/pkg/testserver")
+		withoutOtherHandlers = output(testModule, testModule+"/handlers/orders",
+			testModule+"/pkg/server", testModule+"/pkg/testserver")
+	)
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default: transitive, users re-tested through testserver", nil, all},
+		{"config test_imports: direct", []string{"-config", "ci/direct.yaml"}, withoutOtherHandlers},
+		{"flag", []string{"-test-imports", "direct"}, withoutOtherHandlers},
+		{"flag overrides the config", []string{"-config", "ci/direct.yaml", "-test-imports", "transitive"}, all},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := run(append([]string{"-C", root}, tt.args...), &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", got, tt.want)
+			}
+		})
+	}
 }
 
 // e2e tests behind a build tag are invisible to go list without -tags: the
