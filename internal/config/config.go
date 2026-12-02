@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -52,12 +53,11 @@ func (t *Targets) UnmarshalYAML(n *yaml.Node) error {
 // Load reads and validates the config file at path. A missing file returns
 // an error matching fs.ErrNotExist.
 func Load(path string) (Config, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, err
 	}
-	defer f.Close()
-	cfg, err := Parse(f)
+	cfg, err := Parse(bytes.NewReader(data))
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -105,7 +105,7 @@ func (c *Config) normalize() error {
 		for j, p := range t.Test.Patterns {
 			clean, ok := cleanPattern(p)
 			if !ok {
-				return fmt.Errorf("%s: test[%d] %q must be a package path relative to the module root, such as ./pkg/api or ./e2e/...", where, j, p)
+				return fmt.Errorf("%s: test[%d] %q must be a package path relative to the module root, such as ./e2e/... or ./pkg/api", where, j, p)
 			}
 			t.Test.Patterns[j] = clean
 		}

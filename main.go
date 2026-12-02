@@ -57,8 +57,15 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&opts.config, "config", "", "trigger config file (default: .goaffected.yaml at the repo root, if present)")
 	fs.BoolVar(&opts.verbose, "v", false, "print debug logs on stderr")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: goaffected [-base <commit|branch>] [flags]")
+		_, _ = fmt.Fprintln(fs.Output(), "Usage: goaffected [-base <commit|branch>] [flags]")
 		fs.PrintDefaults()
+	}
+	// usageError prints msg and the usage on stderr. Write errors are
+	// ignored: there is nowhere left to report them.
+	usageError := func(msg string) error {
+		_, _ = fmt.Fprintln(stderr, msg)
+		fs.Usage()
+		return errUsage
 	}
 
 	if err := fs.Parse(args); err != nil {
@@ -68,19 +75,13 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		return opts, errUsage // flag already printed the error and usage
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
-		fs.Usage()
-		return opts, errUsage
+		return opts, usageError(fmt.Sprintf("unexpected arguments: %v", fs.Args()))
 	}
 	if opts.dir == "" {
-		fmt.Fprintln(stderr, "-C must not be empty")
-		fs.Usage()
-		return opts, errUsage
+		return opts, usageError("-C must not be empty")
 	}
 	if opts.base == "" {
-		fmt.Fprintln(stderr, "-base is required")
-		fs.Usage()
-		return opts, errUsage
+		return opts, usageError("-base is required")
 	}
 	opts.tags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
 	return opts, nil

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -89,9 +90,7 @@ func main() {}
 		"internal/git/git.go":                "package git\n",
 		"docs/usage.md":                      "# goaffected: usage examples\n",
 	}
-	for name, content := range extra {
-		files[name] = content
-	}
+	maps.Copy(files, extra)
 	root := testrepo.New(t, files)
 	testrepo.Git(t, root, "switch", "-q", "-c", "feature")
 	return root
@@ -101,7 +100,8 @@ func main() {}
 func output(pkgs ...string) string {
 	var b strings.Builder
 	for _, p := range pkgs {
-		b.WriteString(p + "\n")
+		b.WriteString(p)
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
