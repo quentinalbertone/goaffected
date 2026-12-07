@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -413,6 +414,42 @@ func TestRunNestedModuleAndVendor(t *testing.T) {
 	if strings.Contains(logs, "not in any loaded package") {
 		t.Errorf("vendor/ and nested-module files must not trigger the Go-file warning:\n%s", logs)
 	}
+}
+
+// A repository reached through a symlink (a symlinked home or workspace,
+// /tmp on macOS): git resolves the link, go list doesn't. Both must agree,
+// or no changed file finds its package and nothing is tested.
+func TestRunThroughSymlink(t *testing.T) {
+	root := newGoaffectedRepo(t, nil)
+	testrepo.Write(t, root, map[string]string{"internal/git/git.go": "package git // changed\n"})
+	link := filepath.Join(t.TempDir(), "goaffected")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	want := output(testModule, testModule+"/internal/git")
+
+	t.Run("-C through the symlink", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"-C", link}, &stdout, &stderr); err != nil {
+			t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+		}
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, want, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("unexpected stderr:\n%s", stderr.String())
+		}
+	})
+	t.Run("started from a subdirectory of the symlink", func(t *testing.T) {
+		t.Chdir(filepath.Join(link, "internal"))
+		var stdout, stderr bytes.Buffer
+		if err := run(nil, &stdout, &stderr); err != nil {
+			t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+		}
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, want, stderr.String())
+		}
+	})
 }
 
 func TestRunNotARepo(t *testing.T) {

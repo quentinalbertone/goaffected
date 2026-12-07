@@ -56,7 +56,12 @@ const fields = "ImportPath,Name,Dir,Standard,Module,Imports,TestImports,XTestImp
 // ErrNoModule is returned when the directory is not inside a Go module.
 var ErrNoModule = errors.New("not inside a Go module (no go.mod found)")
 
-// ModuleRoot returns the directory of the go.mod that governs dir.
+// ModuleRoot returns the directory of the go.mod that governs dir, with
+// symlinks resolved.
+//
+// go reports paths as reached (through a symlink if dir is one) while git
+// resolves them. Running Load in the resolved directory makes package dirs
+// match the paths of changed files; otherwise no file would find its package.
 func ModuleRoot(ctx context.Context, dir string) (string, error) {
 	out, err := goCmd(ctx, dir, "env", "GOMOD")
 	if err != nil {
@@ -66,7 +71,7 @@ func ModuleRoot(ctx context.Context, dir string) (string, error) {
 	if gomod == "" || gomod == os.DevNull {
 		return "", ErrNoModule
 	}
-	return filepath.Dir(gomod), nil
+	return filepath.EvalSymlinks(filepath.Dir(gomod))
 }
 
 // Load runs `go list -e -json ./...` in dir (which should be the module root)
