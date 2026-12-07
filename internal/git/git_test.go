@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/quentinalbertone/goaffected/internal/testrepo"
@@ -132,6 +133,37 @@ func TestBaseCommit(t *testing.T) {
 
 	assertFiles(t, changed(t, root, first), "a/a.go", "b/b.go")
 	assertFiles(t, changed(t, root, "HEAD~1"), "b/b.go")
+}
+
+// git merge-base exits 1 without a message when there is no common
+// ancestor; the error must say why and what to do.
+func TestNoMergeBase(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("shallow clone, as actions/checkout does by default", func(t *testing.T) {
+		origin := baseRepo(t)
+		testrepo.Write(t, origin, map[string]string{"a/a.go": "package a // feature\n"})
+		testrepo.Commit(t, origin, "feature work")
+		clone := filepath.Join(t.TempDir(), "clone")
+		// One commit per branch: feature's parent, the branch point, is missing.
+		testrepo.Git(t, t.TempDir(), "clone", "-q", "--depth", "1", "--no-single-branch", "file://"+origin, clone)
+
+		_, err := ChangedFiles(ctx, clone, "origin/main")
+		if err == nil || !strings.Contains(err.Error(), "the clone is shallow") || !strings.Contains(err.Error(), "fetch-depth: 0") {
+			t.Errorf("err = %v, want it to explain the shallow clone and how to fetch the history", err)
+		}
+	})
+	t.Run("unrelated histories", func(t *testing.T) {
+		root := baseRepo(t)
+		testrepo.Git(t, root, "switch", "-q", "--orphan", "gh-pages")
+		testrepo.Write(t, root, map[string]string{"index.html": "<h1>docs</h1>\n"})
+		testrepo.Commit(t, root, "docs site")
+
+		_, err := ChangedFiles(ctx, root, "main")
+		if err == nil || !strings.Contains(err.Error(), "histories are unrelated") {
+			t.Errorf("err = %v, want it to say the histories are unrelated", err)
+		}
+	})
 }
 
 func TestErrors(t *testing.T) {

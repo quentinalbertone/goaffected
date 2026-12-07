@@ -5,6 +5,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -32,7 +33,7 @@ func RepoRoot(ctx context.Context, dir string) (string, error) {
 func ChangedFiles(ctx context.Context, root, base string) ([]string, error) {
 	out, err := gitCmd(ctx, root, "merge-base", base, "HEAD")
 	if err != nil {
-		return nil, err
+		return nil, explainNoMergeBase(ctx, root, base, err)
 	}
 	mergeBase := strings.TrimSpace(string(out))
 
@@ -54,6 +55,21 @@ func ChangedFiles(ctx context.Context, root, base string) ([]string, error) {
 	}
 	slices.Sort(files)
 	return slices.Compact(files), nil
+}
+
+// explainNoMergeBase turns the silent exit status 1 of git merge-base (no
+// common ancestor) into an actionable error. Other errors, such as an unknown
+// base, already carry git's own message and are returned as is.
+func explainNoMergeBase(ctx context.Context, root, base string, err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return err
+	}
+	out, shallowErr := gitCmd(ctx, root, "rev-parse", "--is-shallow-repository")
+	if shallowErr == nil && strings.TrimSpace(string(out)) == "true" {
+		return fmt.Errorf("no common ancestor between %s and HEAD: the clone is shallow, fetch the full history (git fetch --unshallow, or fetch-depth: 0 with actions/checkout)", base)
+	}
+	return fmt.Errorf("no common ancestor between %s and HEAD: their histories are unrelated", base)
 }
 
 // splitNUL splits the NUL-terminated output of a git command run with -z.
