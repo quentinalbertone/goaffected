@@ -212,10 +212,17 @@ func loadConfig(log *slog.Logger, flagPath, repoRoot string) (config.Config, str
 
 // warnUnowned flags unowned files that probably should have been analysed:
 // files in a nested module (one warning per module), and .go files that are
-// in no loaded package. vendor/ is expected to be unowned.
+// in no loaded package. vendor/ is expected to be unowned, and so are files
+// outside the module (with -C <nested module>, the parent module's changes):
+// another goaffected run covers them.
 func warnUnowned(log *slog.Logger, modRoot string, unowned []string) {
 	nested := map[string]int{} // nested module dir -> changed files
+	outside := 0
 	for _, f := range unowned {
+		if !strings.HasPrefix(f, modRoot+string(filepath.Separator)) {
+			outside++
+			continue
+		}
 		if inVendor(modRoot, f) {
 			continue
 		}
@@ -229,6 +236,9 @@ func warnUnowned(log *slog.Logger, modRoot string, unowned []string) {
 	}
 	for _, mod := range slices.Sorted(maps.Keys(nested)) {
 		log.Warn("changes in a nested Go module are not analysed (multi-module is not supported yet)", "module", mod, "files", nested[mod])
+	}
+	if outside > 0 {
+		log.Debug("changes outside the analysed module are ignored", "module", modRoot, "files", outside)
 	}
 }
 

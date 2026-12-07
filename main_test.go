@@ -416,6 +416,35 @@ func TestRunNestedModuleAndVendor(t *testing.T) {
 	}
 }
 
+// The README's answer to the nested-module warning: run goaffected on the
+// nested module itself. The parent module's changes are then out of scope,
+// not Go files that went missing.
+func TestRunInsideNestedModule(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		"tests/e2e/go.mod":      "module " + testModule + "/tests/e2e\n\ngo 1.22\n",
+		"tests/e2e/cli_test.go": "package e2e\n",
+	})
+	testrepo.Write(t, root, map[string]string{
+		"internal/git/git.go":   "package git // changed\n",
+		"tests/e2e/cli_test.go": "package e2e // changed\n",
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"-C", filepath.Join(root, "tests/e2e"), "-v"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if got, want := stdout.String(), output(testModule+"/tests/e2e"); got != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, want, stderr.String())
+	}
+	logs := stderr.String()
+	if strings.Contains(logs, "level=WARN") {
+		t.Errorf("the parent module's changes must not warn:\n%s", logs)
+	}
+	if !strings.Contains(logs, "changes outside the analysed module are ignored") {
+		t.Errorf("-v should say the parent module's changes were ignored:\n%s", logs)
+	}
+}
+
 // A repository reached through a symlink (a symlinked home or workspace,
 // /tmp on macOS): git resolves the link, go list doesn't. Both must agree,
 // or no changed file finds its package and nothing is tested.
