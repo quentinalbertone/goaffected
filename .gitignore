@@ -1,0 +1,5 @@
+# Binary built by `go build`
+/goaffected
+
+# Local test checkouts
+/local-test/
