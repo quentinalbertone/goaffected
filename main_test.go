@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -242,32 +243,50 @@ func TestRunTriggers(t *testing.T) {
 	}
 }
 
+// -config is used as given (relative to the current directory, like any
+// other CLI path), not relative to -C: configs often live outside the
+// analysed repository, like local-test/<repo>/.goaffected.yaml here.
 func TestRunConfigFlag(t *testing.T) {
-	root := newGoaffectedRepo(t, map[string]string{
-		"ci/goaffected.yaml": "triggers:\n  - files: [docs/]\n    test: [./internal/golist]\n",
-		"ci/broken.yaml":     "triggers:\n  - file: [docs/]\n    test: all\n",
-	})
+	root := newGoaffectedRepo(t, nil)
 	testrepo.Write(t, root, map[string]string{"docs/usage.md": "# updated\n"})
+	configs := t.TempDir() // e.g. ~/src/goaffected-configs, outside the repo
+	testrepo.Write(t, configs, map[string]string{
+		"shop/.goaffected.yaml": "triggers:\n  - files: [docs/]\n    test: [./internal/golist]\n",
+		"shop/broken.yaml":      "triggers:\n  - file: [docs/]\n    test: all\n",
+	})
+	golistOnly := output(testModule + "/internal/golist")
 
-	t.Run("relative to -C", func(t *testing.T) {
+	t.Run("absolute path outside the repository", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if err := run([]string{"-C", root, "-config", "ci/goaffected.yaml"}, &stdout, &stderr); err != nil {
+		cfg := filepath.Join(configs, "shop/.goaffected.yaml")
+		if err := run([]string{"-C", root, "-config", cfg}, &stdout, &stderr); err != nil {
 			t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
 		}
-		if got, want := stdout.String(), output(testModule+"/internal/golist"); got != want {
-			t.Errorf("stdout = %q, want %q", got, want)
+		if got := stdout.String(); got != golistOnly {
+			t.Errorf("stdout = %q, want %q", got, golistOnly)
+		}
+	})
+	t.Run("relative to the current directory, not to -C", func(t *testing.T) {
+		t.Chdir(configs)
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"-C", root, "-config", "./shop/.goaffected.yaml"}, &stdout, &stderr); err != nil {
+			t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+		}
+		if got := stdout.String(); got != golistOnly {
+			t.Errorf("stdout = %q, want %q", got, golistOnly)
 		}
 	})
 	t.Run("missing file is an error when given explicitly", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		err := run([]string{"-C", root, "-config", "ci/nope.yaml"}, &stdout, &stderr)
-		if err == nil || !strings.Contains(err.Error(), "ci/nope.yaml") {
-			t.Errorf("err = %v, want an error naming ci/nope.yaml", err)
+		cfg := filepath.Join(configs, "shop/nope.yaml")
+		err := run([]string{"-C", root, "-config", cfg}, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), cfg) {
+			t.Errorf("err = %v, want an error naming %s", err, cfg)
 		}
 	})
 	t.Run("invalid file fails before anything is printed", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		err := run([]string{"-C", root, "-config", "ci/broken.yaml"}, &stdout, &stderr)
+		err := run([]string{"-C", root, "-config", filepath.Join(configs, "shop/broken.yaml")}, &stdout, &stderr)
 		if err == nil || !strings.Contains(err.Error(), "field file not found") {
 			t.Errorf("err = %v, want the YAML error", err)
 		}
@@ -296,6 +315,7 @@ func TestRunTestImports(t *testing.T) {
 	testrepo.Git(t, root, "switch", "-q", "-c", "feature")
 	testrepo.Write(t, root, map[string]string{"handlers/orders/orders.go": "package orders // new endpoint\n"})
 
+	directConfig := filepath.Join(root, "ci/direct.yaml")
 	var (
 		all = output(testModule, testModule+"/handlers/orders", testModule+"/handlers/users",
 			testModule+"/pkg/server", testModule+"/pkg/testserver")
@@ -308,9 +328,9 @@ func TestRunTestImports(t *testing.T) {
 		want string
 	}{
 		{"default: transitive, users re-tested through testserver", nil, all},
-		{"config test_imports: direct", []string{"-config", "ci/direct.yaml"}, withoutOtherHandlers},
+		{"config test_imports: direct", []string{"-config", directConfig}, withoutOtherHandlers},
 		{"flag", []string{"-test-imports", "direct"}, withoutOtherHandlers},
-		{"flag overrides the config", []string{"-config", "ci/direct.yaml", "-test-imports", "transitive"}, all},
+		{"flag overrides the config", []string{"-config", directConfig, "-test-imports", "transitive"}, all},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

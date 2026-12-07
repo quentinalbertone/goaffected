@@ -58,7 +58,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&opts.dir, "C", ".", "run as if started in `dir` (the repository to analyse)")
 	fs.StringVar(&opts.base, "base", "main", "git commit or branch to compare against")
 	fs.StringVar(&tags, "tags", "", "comma-separated build tags passed to go list")
-	fs.StringVar(&opts.config, "config", "", "trigger config file (default: .goaffected.yaml at the repo root, if present)")
+	fs.StringVar(&opts.config, "config", "", "config `file`, relative to the current directory (default: .goaffected.yaml at the repo root, if present)")
 	fs.StringVar(&testImports, "test-imports", "", "`mode` for test imports, transitive or direct: how far changes travel through _test.go imports (default: test_imports from the config, else transitive)")
 	fs.BoolVar(&opts.verbose, "v", false, "print debug logs on stderr")
 	fs.Usage = func() {
@@ -121,7 +121,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, cfgPath, err := loadConfig(log, opts.config, opts.dir, repoRoot)
+	cfg, cfgPath, err := loadConfig(log, opts.config, repoRoot)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
@@ -186,9 +186,11 @@ func testImportsMode(flagMode, cfgMode config.TestImports) config.TestImports {
 	return config.TestImportsTransitive
 }
 
-// loadConfig loads the -config file (relative to the -C dir), or else
-// .goaffected.yaml at the repo root if it exists. No config means no triggers.
-func loadConfig(log *slog.Logger, flagPath, dir, repoRoot string) (config.Config, string, error) {
+// loadConfig loads the -config file, or else .goaffected.yaml at the repo root
+// if it exists. No config means no triggers. The -config path is used as
+// given: relative to the current directory, not to -C, so a config kept
+// outside the repository (/tmp, another checkout) works.
+func loadConfig(log *slog.Logger, flagPath, repoRoot string) (config.Config, string, error) {
 	if flagPath == "" {
 		path := filepath.Join(repoRoot, config.DefaultFile)
 		cfg, err := config.Load(path)
@@ -201,15 +203,11 @@ func loadConfig(log *slog.Logger, flagPath, dir, repoRoot string) (config.Config
 		}
 		return cfg, path, err
 	}
-	path := flagPath
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.Load(flagPath)
 	if err == nil {
-		log.Debug("config loaded", "path", path, "triggers", len(cfg.Triggers))
+		log.Debug("config loaded", "path", flagPath, "triggers", len(cfg.Triggers))
 	}
-	return cfg, path, err
+	return cfg, flagPath, err
 }
 
 // warnUnowned flags unowned files that probably should have been analysed:
