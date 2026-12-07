@@ -166,7 +166,7 @@ Triggers match **changed files**, not affected packages: a change in a dependenc
 
 ```
 $ goaffected -v 2>&1 | grep trigger
-level=DEBUG msg="trigger fired" config=/src/shop/.goaffected.yaml trigger=triggers[1] files=[pkg/order/discount.go] packages=[example.com/shop/e2e/checkout]
+time=2026-12-07T10:42:13.512+01:00 level=DEBUG msg="trigger fired" config=/src/shop/.goaffected.yaml trigger=triggers[1] files=[pkg/order/discount.go] packages=[example.com/shop/e2e/checkout]
 ```
 
 `triggers[N]` counts from 0 in the file.
@@ -234,7 +234,7 @@ Warnings go to stderr, even without `-v`, and never change the package list.
 
 ## Limitations
 
-- **One Go module.** Only the module containing `-C` is analysed. Changes in a nested module are reported with a warning. Run `goaffected -C <nested module>` separately for now.
+- **One Go module.** Only the module containing `-C` is analysed. Changes in a nested module are reported with a warning. Run `goaffected -C <nested module>` separately for now. That run doesn't see the parent module's changes, even if the nested module imports it through a `replace` directive.
 - **Pure Go.** Changes to cgo or assembly sources (`.c`, `.h`, `.s`, ...) only re-test their own package.
 - **Dependency changes are all or nothing.** `goaffected` doesn't diff `go.mod`: use the `go.mod → all` trigger above.
 - **Build tags.** A package whose files all have a build tag is invisible to `go list`. Pass the tag with `-tags`; `goaffected` warns about changed `.go` files it couldn't place.
