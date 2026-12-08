@@ -239,3 +239,4 @@ Warnings go to stderr, even without `-v`, and never change the package list.
 - **Dependency changes are all or nothing.** `goaffected` doesn't diff `go.mod`: use the `go.mod → all` trigger above.
 - **Build tags.** A package whose files all have a build tag is invisible to `go list`. Pass the tag with `-tags`; `goaffected` warns about changed `.go` files it couldn't place.
 - **Run-time links.** Files read from disk at run time outside the package directory and `testdata/`, and e2e tests that run a binary, need a trigger.
+- **Files embedded by tests only.** A file that only `_test.go` files embed with `//go:embed` belongs to no package, unless it is directly in the package's directory or under its `testdata/`. Changing it tests nothing: move it under `testdata/`, or add a trigger.
