@@ -4,7 +4,7 @@ Workflows that test only the packages a change affects. For what `goaffected` se
 
 ## Checklist
 
-- **Full history**: `actions/checkout` with `fetch-depth: 0`. The default shallow clone (1 commit) has no merge-base with the base branch, and `goaffected` exits 1.
+- **Full history**: `actions/checkout` with `fetch-depth: 0`. The default shallow clone (1 commit) has no merge-base with the base branch, and `goaffected` exits 1. On a large repository, see [Fetching less history](#large-repositories-fetching-less-history).
 - **A remote ref as base**: CI has no local `main` branch. Use `origin/<branch>` or a commit SHA.
 - **Handle empty output**: if nothing is affected, `go test $(goaffected)` becomes `go test`, which tests the current directory only.
 - **Same build tags** for `goaffected` and `go test`: `go test -tags e2e $(goaffected -tags e2e)`.
@@ -28,10 +28,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go install github.com/quentinalbertone/goaffected@latest
@@ -62,10 +62,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go install github.com/quentinalbertone/goaffected@latest
@@ -87,6 +87,46 @@ The fallback covers the cases where `github.event.before` can't be used:
 
 It also covers a broken `.goaffected.yaml`. In every case, testing everything is the safe answer.
 
+## Large repositories: fetching less history
+
+`fetch-depth: 0` downloads the whole history, which can slow down every job on a large repository. Two lighter setups give the same answer.
+
+### Pull requests: `fetch-depth: 2` and `-base HEAD^1`
+
+For `pull_request` events, `HEAD` is the merge commit described in [Pull requests](#pull-requests). Its first parent, `HEAD^1`, is the target branch's tip: the same base as `origin/<target branch>`.
+
+```
+C ──┐        PR branch tip (2nd parent)
+    M        HEAD: the PR merged into the target branch
+H ──┘        target branch tip: HEAD^1 (1st parent)
+```
+
+`fetch-depth: 2` fetches `M` and both its parents: 3 commits, however old the branch is.
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # setup-go and go install as above
+      - name: Test affected packages
+        run: |
+          pkgs=$(goaffected -base HEAD^1)
+          if [ -n "$pkgs" ]; then go test $pkgs; else echo "no affected packages"; fi
+```
+
+This only works for `pull_request` events. A push to main has no such merge commit: keep the [Pushes to main](#pushes-to-main) workflow for it.
+
+### Any event: the whole history, without old file contents
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+```
+
+`filter: blob:none` makes a partial clone: every commit and directory listing, but file contents only for the checked-out commit. Git downloads other contents when a command needs them. `goaffected` only compares file lists (`git diff --name-only`), so it never triggers such a download.
+
 ## Safety net: a full run on a schedule
 
 `goaffected` can miss links that neither the import graph nor your triggers declare: a file read from disk at run time, or a test helper's dependency with `test_imports: direct`. Run the whole suite regularly to catch them:
@@ -101,8 +141,8 @@ jobs:
   test-all:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go test ./...
