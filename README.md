@@ -63,6 +63,9 @@ which package owns each file?                 pkg/order/order.go  →  pkg/order
 + packages added by triggers                  pkg/order/  ⇢  e2e/checkout
         │
         ▼
+− packages gated by conditions, unless -with  e2e/checkout: printed only with -with e2e
+        │
+        ▼
 stdout, one import path per line
 ```
 
@@ -73,6 +76,7 @@ goaffected                                  # changes since the branch point wit
 goaffected -base origin/main                # any branch, remote branch, commit or HEAD~N
 goaffected -C ~/src/shop -base origin/main  # analyse another repository
 go test -tags e2e $(goaffected -tags e2e)   # packages behind //go:build e2e: pass the tag to both
+goaffected -with e2e,sandbox                # also print the packages gated by these conditions
 goaffected -v                               # debug logs on stderr: changed files, packages, triggers
 ```
 
@@ -83,9 +87,10 @@ goaffected -v                               # debug logs on stderr: changed file
 | `-tags` | none | Build tags, comma-separated, passed to `go list` |
 | `-config` | `.goaffected.yaml` at the repo root, if present | Config file. The path is used as given: relative to the current directory, not to `-C` |
 | `-test-imports` | the config's `test_imports`, else `transitive` | How far changes travel through `_test.go` imports |
+| `-with` | none | [Condition](#conditions) keywords to enable: comma-separated, repeatable |
 | `-v` | off | Debug logs on stderr |
 
-Exit codes: `0` on success (including empty output), `1` on error, `2` on a usage error.
+Exit codes: `0` on success (including empty output), `1` on error, `2` on a usage error (including a `-with` keyword the config doesn't define).
 
 ### What "changed" means
 
@@ -175,6 +180,51 @@ time=2026-12-07T10:42:13.512+01:00 level=DEBUG msg="trigger fired" config=/src/s
 
 Without a trigger, a `go.mod` or `go.sum` change only tests the package at the module root, if there is one. Add the `go.mod → all` trigger above if dependency bumps should run everything.
 
+### Conditions
+
+A condition gates packages behind a keyword: they are printed only when you pass the keyword with `-with`. Conditions can be used to:
+
+- choose on purpose which tests run, without keeping the import graph in mind: a gated package stays out of the output whichever change reached it, through the graph or a trigger, until you enable its keyword;
+- keep suites that are too slow or too costly for every change, such as e2e tests or tests that call a paid API, for a pull request label or the main branch ([recipes](docs/ci.md#opt-in-suites-conditions-and-pr-labels)).
+
+```yaml
+conditions:
+  e2e: [./e2e/...]               # starts the binary: slow
+  sandbox: [./e2e/refund]        # calls the payment provider's sandbox
+```
+
+- **Keyword**: letters, digits, `-` and `_`.
+- **Patterns**: package patterns relative to the module root, like a trigger's `test`.
+
+In the shop example, `pkg/order/order.go` changes:
+
+```
+$ goaffected -base origin/main
+example.com/shop/cmd/shop
+example.com/shop/pkg/api
+example.com/shop/pkg/order
+
+$ goaffected -base origin/main -with e2e
+example.com/shop/cmd/shop
+example.com/shop/e2e/checkout
+example.com/shop/pkg/api
+example.com/shop/pkg/order
+```
+
+- **Gating is the last step.** The import graph and the triggers run as usual, then gated packages are left out of the output. A gated package's importers are still tested, and a trigger that selects a gated package doesn't bypass the gate.
+- **A keyword never adds a package.** It only lets affected packages through. To run a suite whatever changed, run `go test ./e2e/...`.
+- **A package under several keywords needs all of them.** Above, `e2e/refund` needs `-with e2e,sandbox`: `-with e2e` alone leaves it out.
+- **`-with`** takes comma-separated keywords and can be repeated: `-with e2e,sandbox` is `-with e2e -with sandbox`. A keyword the config doesn't define, or `-with` without conditions, exits with `2`.
+
+To see which packages were left out, and the keywords they need:
+
+```
+$ goaffected -v 2>&1 | grep gated
+time=2026-12-07T10:42:13.514+01:00 level=DEBUG msg="gated package left out (enable its keywords with -with)" package=example.com/shop/e2e/checkout missing=[e2e]
+```
+
+A package behind a build tag (`//go:build e2e`) is already left out unless you pass `-tags` to both `goaffected` and `go test`. A condition needs no change to the code: the config decides, and the package keeps running with a plain `go test ./...`.
+
 ### `test_imports`
 
 A package's tests can import packages that its code doesn't, such as a test helper. These are **test imports**. With the default, `transitive`, they are followed like code imports: a package is re-tested whenever anything in its test binary changed, which is what `go test`'s cache would re-run.
@@ -233,6 +283,7 @@ Warnings go to stderr, even without `-v`, and never change the package list.
 | `changed Go file is not in any loaded package` | Either its package was deleted (its importers changed too and are reported), or all its files have a build tag: pass it with `-tags`. |
 | `package has errors, its imports may be incomplete` | `go list` couldn't fully load a package (syntax error, missing dependency). Its importers may be missed: check `go build ./...`. |
 | `trigger pattern matches no package` | A trigger fired, but a `test` pattern selects nothing: a typo, or a package behind a build tag (`-tags`). |
+| `condition pattern matches no package` | A keyword enabled with `-with` has a pattern that selects nothing: a typo, or a package behind a build tag (`-tags`). |
 
 ## Limitations
 

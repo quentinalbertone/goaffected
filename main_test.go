@@ -384,7 +384,7 @@ func TestRunUnknownKeyword(t *testing.T) {
 		{
 			name:       "no config file: about -with, not a keyword",
 			args:       []string{"-with", "e2e,slow"},
-			wantStderr: "-with: needs conditions, but there is no config file (.goaffected.yaml at the repository root, or -config)\n",
+			wantStderr: "-with: needs conditions, but there is no config file (.goaffected.yaml at the repository root or -config)\n",
 		},
 	}
 	for _, tt := range tests {

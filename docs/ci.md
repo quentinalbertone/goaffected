@@ -87,6 +87,32 @@ The fallback covers the cases where `github.event.before` can't be used:
 
 It also covers a broken `.goaffected.yaml`. In every case, testing everything is the safe answer.
 
+## Opt-in suites: conditions and PR labels
+
+Packages gated by [conditions](../README.md#conditions) are printed only with `-with`. A pull request label can enable them, here `e2e` for a config with `conditions: {e2e: [./e2e/...]}`:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]   # labeled: re-run when the label is added
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # checkout, setup-go and go install as in Pull requests
+      - name: Test affected packages
+        env:
+          WITH: ${{ contains(github.event.pull_request.labels.*.name, 'e2e') && 'e2e' || '' }}
+        run: |
+          pkgs=$(goaffected -base "origin/${{ github.base_ref }}" -with "$WITH")
+          if [ -n "$pkgs" ]; then go test $pkgs; else echo "no affected packages"; fi
+```
+
+`-with ""` enables nothing, so the same command works with and without the label.
+
+To run the gated suites once a change is merged, enable every keyword in the [Pushes to main](#pushes-to-main) workflow: `goaffected -base "${{ github.event.before }}" -with e2e,sandbox`. The [nightly full run](#safety-net-a-full-run-on-a-schedule) runs `go test ./...`, which doesn't read the config: gated packages are tested there too.
+
 ## Large repositories: fetching less history
 
 `fetch-depth: 0` downloads the whole history, which can slow down every job on a large repository. Two lighter setups give the same answer.
