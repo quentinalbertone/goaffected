@@ -18,6 +18,7 @@ import (
 //
 // e2e/checkout tests the shop by running its binary: it imports nothing from
 // the shop, so only the triggers in .goaffected.yaml link it to pkg/order.
+// It is slow, so a condition prints it only with -with e2e.
 var shopFiles = map[string]string{
 	"go.mod": "module " + testModule + "\n\ngo 1.22\n",
 	".goaffected.yaml": `triggers:
@@ -27,6 +28,8 @@ var shopFiles = map[string]string{
     test: [./e2e/checkout]
   - files: [e2e/checkout/]         # e2e changed: re-test order
     test: [./pkg/order]
+conditions:
+  e2e: [./e2e/...]                 # slow: only with -with e2e
 `,
 	"pkg/money/money.go": `// Package money handles amounts in euro cents.
 package money
@@ -148,6 +151,7 @@ func TestIntegration(t *testing.T) {
 	tests := []struct {
 		name    string
 		changes map[string]string // committed on feature
+		args    []string          // after -C <root> -base main
 		want    string
 	}{
 		{
@@ -155,34 +159,46 @@ func TestIntegration(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "order changed: importers (api, cmd/shop) + checkout e2e (trigger)",
+			name: "order changed: importers (api, cmd/shop) + checkout e2e (trigger, -with e2e)",
 			changes: map[string]string{
 				"pkg/order/order.go": shopFiles["pkg/order/order.go"] +
 					"\nfunc (o Order) Empty() bool { return len(o.Lines) == 0 }\n",
 			},
+			args: []string{"-with", "e2e"},
 			want: shopOutput("cmd/shop", "e2e/checkout", "pkg/api", "pkg/order"),
 		},
 		{
-			name: "order test data changed: order alone (api and cmd/shop don't see testdata) + checkout e2e (trigger)",
+			name: "order changed, no -with: checkout e2e is left out",
+			changes: map[string]string{
+				"pkg/order/order.go": shopFiles["pkg/order/order.go"] +
+					"\nfunc (o Order) Empty() bool { return len(o.Lines) == 0 }\n",
+			},
+			want: shopOutput("cmd/shop", "pkg/api", "pkg/order"),
+		},
+		{
+			name: "order test data changed: order alone (api and cmd/shop don't see testdata) + checkout e2e (trigger, -with e2e)",
 			changes: map[string]string{
 				"pkg/order/testdata/discounts.json": `{"WELCOME10": 10, "SUMMER15": 15}` + "\n",
 			},
+			args: []string{"-with", "e2e"},
 			want: shopOutput("e2e/checkout", "pkg/order"),
 		},
 		{
-			name: "order test changed: order alone + checkout e2e (trigger)",
+			name: "order test changed: order alone + checkout e2e (trigger, -with e2e)",
 			changes: map[string]string{
 				"pkg/order/order_test.go": shopFiles["pkg/order/order_test.go"] +
 					"\nfunc TestEmptyTotal(t *testing.T) {\n\tif got := (Order{}).Total(); got != 0 {\n\t\tt.Errorf(\"Total() = %s\", got)\n\t}\n}\n",
 			},
+			args: []string{"-with", "e2e"},
 			want: shopOutput("e2e/checkout", "pkg/order"),
 		},
 		{
-			name: "checkout e2e changed: trigger re-tests order, not its importers (one hop)",
+			name: "checkout e2e changed: trigger re-tests order, not its importers (one hop, -with e2e)",
 			changes: map[string]string{
 				"e2e/checkout/checkout_test.go": shopFiles["e2e/checkout/checkout_test.go"] +
 					"\nfunc TestCheckoutEmptyCart(t *testing.T) { t.Log(\"pay with an empty cart: 400\") }\n",
 			},
+			args: []string{"-with", "e2e"},
 			want: shopOutput("e2e/checkout", "pkg/order"),
 		},
 		{
@@ -194,8 +210,9 @@ func TestIntegration(t *testing.T) {
 			want: shopOutput("cmd/shop", "pkg/api", "pkg/invoice", "pkg/money", "pkg/order"),
 		},
 		{
-			name:    "go.mod changed: every package (trigger)",
+			name:    "go.mod changed: every package (trigger, -with e2e)",
 			changes: map[string]string{"go.mod": "module " + testModule + "\n\ngo 1.23\n"},
+			args:    []string{"-with", "e2e"},
 			want:    shopOutput("cmd/shop", "e2e/checkout", "pkg/api", "pkg/invoice", "pkg/money", "pkg/order"),
 		},
 	}
@@ -207,7 +224,7 @@ func TestIntegration(t *testing.T) {
 				testrepo.Commit(t, root, tt.name)
 			}
 
-			stdout, stderr, code := runGoaffected(t, bin, "-C", root, "-base", "main")
+			stdout, stderr, code := runGoaffected(t, bin, append([]string{"-C", root, "-base", "main"}, tt.args...)...)
 			if code != 0 {
 				t.Fatalf("exit code %d\nstderr:\n%s", code, stderr)
 			}
@@ -253,6 +270,12 @@ func TestIntegration(t *testing.T) {
 			args:       []string{"-C", root, "-since", "main"},
 			wantCode:   2,
 			wantStderr: "Usage: goaffected",
+		},
+		{
+			name:       "-with keyword not in the config: exit 2",
+			args:       []string{"-C", root, "-with", "e2e,slwo"},
+			wantCode:   2,
+			wantStderr: `-with: unknown keyword "slwo"`,
 		},
 	}
 	for _, tt := range errorTests {

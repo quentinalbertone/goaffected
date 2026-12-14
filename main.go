@@ -20,8 +20,8 @@ import (
 	"github.com/quentinalbertone/goaffected/internal/golist"
 )
 
-// errUsage means the command line was invalid; the message and usage have
-// already been printed.
+// errUsage means the command line was invalid; the message, and for a flag
+// error the usage, have already been printed.
 var errUsage = errors.New("usage error")
 
 type options struct {
@@ -30,6 +30,8 @@ type options struct {
 	tags    []string
 	config  string
 	verbose bool
+	// with lists the condition keywords enabled by -with.
+	with keywords
 	// testImports is the -test-imports flag; empty means "use the config,
 	// else transitive".
 	testImports config.TestImports
@@ -60,6 +62,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&tags, "tags", "", "comma-separated build tags passed to go list")
 	fs.StringVar(&opts.config, "config", "", "config `file`, relative to the current directory (default: .goaffected.yaml at the repo root, if present)")
 	fs.StringVar(&testImports, "test-imports", "", "`mode` for test imports, transitive or direct: how far changes travel through _test.go imports (default: test_imports from the config, else transitive)")
+	fs.Var(&opts.with, "with", "comma-separated condition `keywords` to enable, repeatable: print the affected packages the config's conditions gate behind them")
 	fs.BoolVar(&opts.verbose, "v", false, "print debug logs on stderr")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "Usage: goaffected [-base <commit|branch>] [flags]")
@@ -95,8 +98,25 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		}
 		opts.testImports = mode
 	}
-	opts.tags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
+	opts.tags = splitList(tags)
 	return opts, nil
+}
+
+// splitList splits a comma- or space-separated flag value, ignoring empty
+// items.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// keywords is the -with flag: comma-separated, repeatable, or both
+// (-with e2e,sandbox is -with e2e -with sandbox).
+type keywords []string
+
+func (k *keywords) String() string { return strings.Join(*k, ",") }
+
+func (k *keywords) Set(s string) error {
+	*k = append(*k, splitList(s)...)
+	return nil
 }
 
 func newLogger(w io.Writer, verbose bool) *slog.Logger {
@@ -114,7 +134,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx := context.Background()
 	log := newLogger(stderr, opts.verbose)
-	log.Debug("options", "dir", opts.dir, "base", opts.base, "tags", opts.tags, "config", opts.config, "test-imports", opts.testImports)
+	log.Debug("options",
+		"dir", opts.dir,
+		"base", opts.base,
+		"tags", opts.tags,
+		"config", opts.config,
+		"test-imports", opts.testImports,
+		"with", opts.with,
+	)
 
 	// 1. Files changed since base.
 	repoRoot, err := git.RepoRoot(ctx, opts.dir)
@@ -124,6 +151,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	cfg, cfgPath, err := loadConfig(log, opts.config, repoRoot)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
+	}
+	if err := checkKeywords(opts.with, cfg.Conditions, cfgPath); err != nil {
+		_, _ = fmt.Fprintln(stderr, "-with:", err)
+		return errUsage
 	}
 	files, err := git.ChangedFiles(ctx, repoRoot, opts.base)
 	if err != nil {
@@ -171,7 +202,38 @@ func run(args []string, stdout, stderr io.Writer) error {
 		affectedPkgs = append(affectedPkgs, f.Packages...)
 	}
 
-	return printPackages(stdout, affectedPkgs)
+	// 6. Leave out the packages gated behind keywords -with didn't enable.
+	gated := affected.Gate(cfg.Conditions, opts.with, modRoot, pkgs, affectedPkgs)
+	for kw, patterns := range gated.Unknown {
+		for _, pattern := range patterns {
+			log.Warn("condition pattern matches no package (typo, or excluded by build tags: see -tags)", "config", cfgPath, "condition", kw, "pattern", pattern)
+		}
+	}
+	for _, d := range gated.Dropped {
+		log.Debug("gated package left out (enable its keywords with -with)", "package", d.Package, "missing", d.Missing)
+	}
+
+	return printPackages(stdout, gated.Kept)
+}
+
+// checkKeywords returns an error if -with is used without conditions in
+// the config, or names a keyword the conditions don't define: a typo would
+// otherwise silently leave packages out.
+func checkKeywords(with []string, conds map[string][]string, cfgPath string) error {
+	switch {
+	case len(with) == 0:
+		return nil
+	case cfgPath == "":
+		return fmt.Errorf("needs conditions, but there is no config file (%s at the repository root or -config)", config.DefaultFile)
+	case len(conds) == 0:
+		return fmt.Errorf("needs conditions, but %s has none", cfgPath)
+	}
+	for _, kw := range with {
+		if _, ok := conds[kw]; !ok {
+			return fmt.Errorf("unknown keyword %q (%s defines: %s)", kw, cfgPath, strings.Join(slices.Sorted(maps.Keys(conds)), ", "))
+		}
+	}
+	return nil
 }
 
 // testImportsMode picks the -test-imports flag, else the config's

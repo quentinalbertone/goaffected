@@ -42,6 +42,27 @@ func TestParseFlags(t *testing.T) {
 			want: options{dir: ".", base: "main", testImports: config.TestImportsDirect},
 		},
 		{name: "unknown test imports mode", args: []string{"-test-imports", "shallow"}, wantErr: errUsage},
+		{
+			name: "with: comma-separated",
+			args: []string{"-with", "e2e,sandbox"},
+			want: options{dir: ".", base: "main", with: keywords{"e2e", "sandbox"}},
+		},
+		{
+			name: "with: repeated",
+			args: []string{"-with", "e2e", "-with", "sandbox"},
+			want: options{dir: ".", base: "main", with: keywords{"e2e", "sandbox"}},
+		},
+		{
+			name: "with: both forms",
+			args: []string{"-with", "e2e,sandbox", "-with", "terraform-acc"},
+			want: options{dir: ".", base: "main", with: keywords{"e2e", "sandbox", "terraform-acc"}},
+		},
+		{
+			// CI: -with "$KEYWORDS" with nothing to enable.
+			name: "with: empty value enables nothing",
+			args: []string{"-with", ""},
+			want: options{dir: ".", base: "main"},
+		},
 		{name: "defaults", args: nil, want: options{dir: ".", base: "main"}},
 		{name: "empty dir", args: []string{"-C", ""}, wantErr: errUsage},
 		{name: "empty base", args: []string{"-base", ""}, wantErr: errUsage},
@@ -59,7 +80,8 @@ func TestParseFlags(t *testing.T) {
 				return
 			}
 			if got.dir != tt.want.dir || got.base != tt.want.base || got.config != tt.want.config ||
-				got.verbose != tt.want.verbose || !slices.Equal(got.tags, tt.want.tags) || got.testImports != tt.want.testImports {
+				got.verbose != tt.want.verbose || !slices.Equal(got.tags, tt.want.tags) || got.testImports != tt.want.testImports ||
+				!slices.Equal(got.with, tt.want.with) {
 				t.Errorf("options = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -239,6 +261,144 @@ func TestRunTriggers(t *testing.T) {
 			}
 			if tt.wantWarn != "" && !strings.Contains(stderr.String(), tt.wantWarn) {
 				t.Errorf("stderr should contain %q, got:\n%s", tt.wantWarn, stderr.String())
+			}
+		})
+	}
+}
+
+// Conditions in .goaffected.yaml gate packages behind keywords: they are
+// printed only with -with. The CLI e2e suite is slow, and internal/golist's
+// tests parse a large go list fixture.
+func TestRunConditions(t *testing.T) {
+	root := newGoaffectedRepo(t, map[string]string{
+		"e2e/cli/cli_test.go": "package cli\n",
+		".goaffected.yaml": `triggers:
+  - files: [internal/git/]           # git changed: run the CLI e2e suite
+    test: [./e2e/cli]
+conditions:
+  e2e: [./e2e/...]
+  slow: [./internal/golist]
+  load: [./e2e/load]                 # typo: no such package
+`,
+	})
+
+	var (
+		gitChanged    = map[string]string{"internal/git/git.go": "package git // changed\n"}
+		golistChanged = map[string]string{"internal/golist/golist.go": "package golist // changed\n"}
+	)
+	tests := []struct {
+		name     string
+		changes  map[string]string
+		args     []string
+		want     string
+		wantLogs []string // substrings expected on stderr, none = stderr empty
+	}{
+		{
+			name:    "git changed, no -with: the e2e suite selected by the trigger is left out",
+			changes: gitChanged,
+			want:    output(testModule, testModule+"/internal/git"),
+		},
+		{
+			name:    "git changed, -with e2e: the e2e suite runs",
+			changes: gitChanged,
+			args:    []string{"-with", "e2e"},
+			want:    output(testModule, testModule+"/e2e/cli", testModule+"/internal/git"),
+		},
+		{
+			name:     "-v says what was left out, and which keywords would print it",
+			changes:  gitChanged,
+			args:     []string{"-v"},
+			want:     output(testModule, testModule+"/internal/git"),
+			wantLogs: []string{"gated package left out", "package=" + testModule + "/e2e/cli", "missing=[e2e]"},
+		},
+		{
+			name:    "gated package changed: left out, its importers are still tested",
+			changes: golistChanged,
+			want:    output(testModule, testModule+"/internal/affected"),
+		},
+		{
+			name:    "gated package changed, -with slow: tested too",
+			changes: golistChanged,
+			args:    []string{"-with", "slow"},
+			want:    output(testModule, testModule+"/internal/affected", testModule+"/internal/golist"),
+		},
+		{
+			name:     "enabled keyword with a pattern matching no package: warning",
+			changes:  gitChanged,
+			args:     []string{"-with", "e2e,load"},
+			want:     output(testModule, testModule+"/e2e/cli", testModule+"/internal/git"),
+			wantLogs: []string{"condition pattern matches no package", "condition=load", "pattern=./e2e/load"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testrepo.Git(t, root, "reset", "-q", "--hard")
+			testrepo.Git(t, root, "clean", "-q", "-fd")
+			testrepo.Write(t, root, tt.changes)
+
+			var stdout, stderr bytes.Buffer
+			if err := run(append([]string{"-C", root}, tt.args...), &stdout, &stderr); err != nil {
+				t.Fatalf("run: %v\nstderr:\n%s", err, stderr.String())
+			}
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("stdout:\n%s\nwant:\n%s\nstderr:\n%s", got, tt.want, stderr.String())
+			}
+			if len(tt.wantLogs) == 0 && stderr.Len() != 0 {
+				t.Errorf("unexpected stderr:\n%s", stderr.String())
+			}
+			for _, want := range tt.wantLogs {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr should contain %q, got:\n%s", want, stderr.String())
+				}
+			}
+		})
+	}
+}
+
+// -with without conditions in the config, or with a keyword the config
+// doesn't define, is a usage error: a typo would otherwise silently leave
+// packages out.
+func TestRunUnknownKeyword(t *testing.T) {
+	root := newGoaffectedRepo(t, nil)
+	configs := t.TempDir()
+	testrepo.Write(t, configs, map[string]string{
+		"conditions.yaml": "conditions:\n  e2e: [./e2e/...]\n  slow: [./internal/golist]\n",
+		"triggers.yaml":   "triggers:\n  - files: [go.mod]\n    test: all\n",
+	})
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantStderr string
+	}{
+		{
+			name:       "typo: the defined keywords are listed",
+			args:       []string{"-config", filepath.Join(configs, "conditions.yaml"), "-with", "e2e,slwo"},
+			wantStderr: `-with: unknown keyword "slwo" (` + filepath.Join(configs, "conditions.yaml") + " defines: e2e, slow)",
+		},
+		{
+			name:       "config without conditions: about -with, not a keyword",
+			args:       []string{"-config", filepath.Join(configs, "triggers.yaml"), "-with", "e2e,slow"},
+			wantStderr: "-with: needs conditions, but " + filepath.Join(configs, "triggers.yaml") + " has none\n",
+		},
+		{
+			name:       "no config file: about -with, not a keyword",
+			args:       []string{"-with", "e2e,slow"},
+			wantStderr: "-with: needs conditions, but there is no config file (.goaffected.yaml at the repository root, or -config)\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := run(append([]string{"-C", root}, tt.args...), &stdout, &stderr)
+			if !errors.Is(err, errUsage) {
+				t.Errorf("err = %v, want a usage error (exit 2)", err)
+			}
+			if !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Errorf("stderr should contain %q, got:\n%s", tt.wantStderr, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 		})
 	}

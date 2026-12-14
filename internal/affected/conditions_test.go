@@ -114,13 +114,16 @@ func TestGate(t *testing.T) {
 }
 
 func TestGateUnknownPatterns(t *testing.T) {
-	// Reported whether the keyword is enabled or not: it's a config typo
-	// either way.
-	for _, with := range [][]string{nil, {"payments"}} {
-		got := Gate(shopConditions, with, repo, shopPackages, []string{shopOrder})
-		want := map[string][]string{"payments": {"./e2e/payments"}}
-		if !reflect.DeepEqual(got.Unknown, want) {
-			t.Errorf("-with %v: unknown = %v, want %v", with, got.Unknown, want)
-		}
+	got := Gate(shopConditions, []string{"e2e", "payments"}, repo, shopPackages, []string{shopOrder})
+	want := map[string][]string{"payments": {"./e2e/payments"}}
+	if !reflect.DeepEqual(got.Unknown, want) {
+		t.Errorf("-with e2e,payments: unknown = %v, want %v", got.Unknown, want)
+	}
+
+	// Not enabled: the typo can't change the output. The same goes for e2e
+	// packages behind a build tag, invisible without -tags.
+	got = Gate(shopConditions, []string{"e2e"}, repo, shopPackages, []string{shopOrder})
+	if got.Unknown != nil {
+		t.Errorf("-with e2e: unknown = %v, want none (payments is not enabled)", got.Unknown)
 	}
 }

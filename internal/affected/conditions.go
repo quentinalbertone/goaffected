@@ -11,8 +11,10 @@ import (
 type Gated struct {
 	Kept    []string  // import paths, sorted and de-duplicated
 	Dropped []Dropped // sorted by package
-	// Unknown maps a keyword to its patterns that match no loaded package
-	// (a typo, or a package excluded by build tags), enabled or not.
+	// Unknown maps an enabled keyword to its patterns that match no loaded
+	// package: a typo, or a package excluded by build tags. A disabled
+	// keyword's patterns are not reported: they can't change the output, and
+	// e2e packages behind a build tag would warn on every run without -tags.
 	Unknown map[string][]string
 }
 
@@ -35,7 +37,7 @@ func Gate(conds map[string][]string, enabled []string, modRoot string, pkgs []go
 	for kw, patterns := range conds {
 		for _, pattern := range patterns {
 			matched := matchPattern(pattern, modRoot, pkgs)
-			if len(matched) == 0 {
+			if len(matched) == 0 && slices.Contains(enabled, kw) {
 				if g.Unknown == nil {
 					g.Unknown = map[string][]string{}
 				}
