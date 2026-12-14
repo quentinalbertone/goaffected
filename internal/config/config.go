@@ -22,6 +22,11 @@ type Config struct {
 	// the default (TestImportsTransitive) or the -test-imports flag.
 	TestImports TestImports `yaml:"test_imports"`
 	Triggers    []Trigger   `yaml:"triggers"`
+	// Conditions gate packages behind keywords: a package matched by a
+	// keyword's patterns is printed only if that keyword is enabled (-with).
+	// Keys are keywords, values are package patterns relative to the module
+	// root, like a trigger's test list ("./e2e/...").
+	Conditions map[string][]string `yaml:"conditions"`
 }
 
 // TestImports says how far a change travels through test imports (a
@@ -149,7 +154,38 @@ func (c *Config) normalize() error {
 			t.Test.Patterns[j] = clean
 		}
 	}
+	for kw, patterns := range c.Conditions {
+		if !validKeyword(kw) {
+			return fmt.Errorf("conditions: keyword %q must be letters, digits, - or _", kw)
+		}
+		where := "conditions." + kw
+		if len(patterns) == 0 {
+			return fmt.Errorf("%s is empty: list package patterns such as [./e2e/...]", where)
+		}
+		for j, p := range patterns {
+			clean, ok := cleanPattern(p)
+			if !ok {
+				return fmt.Errorf("%s[%d] %q must be a package path relative to the module root, such as ./e2e/... or ./pkg/api", where, j, p)
+			}
+			patterns[j] = clean
+		}
+	}
 	return nil
+}
+
+// validKeyword reports whether kw can be a condition keyword: a non-empty
+// word of letters, digits, - and _, so that -with can split on commas.
+func validKeyword(kw string) bool {
+	if kw == "" {
+		return false
+	}
+	for _, r := range kw {
+		//nolint:staticcheck // QF1001: "not one of the allowed characters" reads better than De Morgan's form
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // cleanPattern validates a package pattern and returns it in canonical form:

@@ -62,6 +62,30 @@ func TestParseTestImports(t *testing.T) {
 	}
 }
 
+func TestParseConditions(t *testing.T) {
+	const file = `
+conditions:
+  # The e2e suite starts the binary: slow, run it on demand.
+  e2e: [./e2e/...]
+  # In e2e too: needs both -with e2e and -with load.
+  load: [./e2e/load/, ./pkg/search/bench]
+  terraform-acc: [./pkg/resources/..., ./pkg/datasources/...]
+`
+	cfg, err := Parse(strings.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"e2e": {"./e2e/..."},
+		// Patterns are normalized like a trigger's test list.
+		"load":          {"./e2e/load", "./pkg/search/bench"},
+		"terraform-acc": {"./pkg/resources/...", "./pkg/datasources/..."},
+	}
+	if !reflect.DeepEqual(cfg.Conditions, want) {
+		t.Errorf("conditions:\n got  %v\n want %v", cfg.Conditions, want)
+	}
+}
+
 func TestParseEmptyFile(t *testing.T) {
 	cfg, err := Parse(strings.NewReader("# no triggers yet\n"))
 	if err != nil {
@@ -127,6 +151,36 @@ func TestParseErrors(t *testing.T) {
 			name:    "pattern escaping the module",
 			file:    "triggers:\n  - files: [pkg/order]\n    test: [./../other/...]\n",
 			wantErr: `test[0] "./../other/..." must be a package path relative to the module root`,
+		},
+		{
+			name:    "condition keyword with a space",
+			file:    "conditions:\n  e2e tests: [./e2e/...]\n",
+			wantErr: `conditions: keyword "e2e tests" must be letters, digits, - or _`,
+		},
+		{
+			name:    "condition keyword with a comma (-with splits on commas)",
+			file:    "conditions:\n  \"e2e,load\": [./e2e/...]\n",
+			wantErr: `conditions: keyword "e2e,load" must be letters, digits, - or _`,
+		},
+		{
+			name:    "condition without patterns",
+			file:    "conditions:\n  e2e: []\n",
+			wantErr: "conditions.e2e is empty",
+		},
+		{
+			name:    "condition pattern without ./",
+			file:    "conditions:\n  e2e: [./e2e/checkout, e2e/load]\n",
+			wantErr: `conditions.e2e[1] "e2e/load" must be a package path relative to the module root`,
+		},
+		{
+			name:    "condition keyword defined twice",
+			file:    "conditions:\n  e2e: [./e2e/checkout]\n  e2e: [./e2e/load]\n",
+			wantErr: "already defined",
+		},
+		{
+			name:    "condition given a single pattern instead of a list",
+			file:    "conditions:\n  e2e: ./e2e/...\n",
+			wantErr: "line 2",
 		},
 	}
 	for _, tt := range tests {
